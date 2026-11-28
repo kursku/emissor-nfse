@@ -258,7 +258,7 @@ export async function notasDaCompetencia(dbPath: string, outputDir: string, comp
 /** Recusa de entrega de um arquivo da Nota; a mensagem vai para a tela. */
 export class ArquivoDaNotaError extends Error {
   constructor(
-    readonly status: 404 | 422 | 500 | 503,
+    readonly status: 404 | 422 | 500 | 503 | 504,
     motivo: string,
     options?: ErrorOptions,
   ) {
@@ -288,7 +288,12 @@ function exigirChave(chave: string): void {
 
 async function lerXmlDaSaida(outputDir: string, chave: string, ausente: string): Promise<Buffer> {
   const xml = await lerDaSaida(outputDir, caminhoDoXml(outputDir, chave));
-  if (Buffer.isBuffer(xml)) return xml;
+  if (Buffer.isBuffer(xml)) {
+    // Queda de energia pode deixar o arquivo só com bytes nulos, que o trim não tira.
+    if (xml.toString('utf8').replaceAll('\0', '').trim()) return xml;
+    avisar('XML recusado', chave, 'arquivo vazio');
+    throw new ArquivoDaNotaError(422, 'XML vazio na pasta de saída');
+  }
   if (xml === null) throw new ArquivoDaNotaError(404, ausente);
   avisar('XML recusado', chave, 'link para fora da pasta de saída ou não é arquivo');
   throw new ArquivoDaNotaError(404, 'XML é link para fora da pasta de saída ou não é arquivo; não é servido');
@@ -299,7 +304,7 @@ export async function xmlDaNota(outputDir: string, chave: string): Promise<Buffe
   return lerXmlDaSaida(outputDir, chave, 'XML autorizado não encontrado na pasta de saída');
 }
 
-// O CLI grava o mesmo nome sem renomear (email.ts): o cache pode estar pela metade.
+// Versões anteriores gravavam sem renomear: pode haver cache pela metade.
 function pdfInteiro(bytes: Buffer, chave: string): boolean {
   try {
     exigirPdf(bytes);
@@ -312,7 +317,43 @@ function pdfInteiro(bytes: Buffer, chave: string): boolean {
 
 export type GerarPdf = (xml: string) => Promise<Buffer>;
 
-async function lerOuGerarPdf(outputDir: string, chave: string, gerar: GerarPdf): Promise<Buffer> {
+/** Teto de uma geração. Chrome preso pode nunca fechar os pipes, e a promessa não termina. */
+export const PRAZO_GERACAO_PDF_MS = 45_000;
+
+// Só desiste de esperar: o processo do navegador continua por conta do danfse.ts.
+async function comPrazo(geracao: Promise<Buffer>, prazoMs: number, chave: string): Promise<Buffer> {
+  let relogio: NodeJS.Timeout | undefined;
+  const estouro = new Promise<never>((_, rejeitar) => {
+    relogio = setTimeout(() => {
+      // O desfecho que chegar depois não serve mais, mas diz se o navegador travou, quebrou ou só demorou.
+      geracao.then(
+        () => avisar('PDF pronto depois do prazo, descartado', chave, `prazo de ${prazoMs} ms`),
+        (err: unknown) => avisar('geração abandonada falhou', chave, err),
+      );
+      rejeitar(new ArquivoDaNotaError(
+        504,
+        'geração do PDF demorou demais; baixe o XML',
+        { cause: new Error(`sem resposta em ${prazoMs} ms`) },
+      ));
+    }, prazoMs);
+  });
+  try {
+    return await Promise.race([geracao, estouro]);
+  } finally {
+    clearTimeout(relogio);
+  }
+}
+
+// Uma geração por vez: vários cliques não abrem vários navegadores (salvo o que sobrar de um estouro).
+let filaDeGeracao: Promise<unknown> = Promise.resolve();
+
+function naFila<T>(tarefa: () => Promise<T>): Promise<T> {
+  const vez = filaDeGeracao.then(tarefa);
+  filaDeGeracao = vez.catch(() => {});
+  return vez;
+}
+
+async function lerOuGerarPdf(outputDir: string, chave: string, gerar: GerarPdf, prazoMs: number): Promise<Buffer> {
   const destino = caminhoDoPdf(outputDir, chave);
   const guardado = await lerDaSaida(outputDir, destino);
   if (guardado === 'recusado') {
@@ -331,27 +372,31 @@ async function lerOuGerarPdf(outputDir: string, chave: string, gerar: GerarPdf):
 
   let pdf: Buffer;
   try {
-    pdf = exigirPdf(await gerar(xml));
+    // O prazo começa quando a vez chega, não quando o pedido entra na fila.
+    pdf = exigirPdf(await naFila(() => comPrazo(gerar(xml), prazoMs, chave)));
   } catch (err: unknown) {
+    if (err instanceof ArquivoDaNotaError) throw err;
     if (!(err instanceof DanfseBrowserUnavailableError)) {
       throw new ArquivoDaNotaError(500, 'falha ao gerar o PDF; baixe o XML', { cause: err });
     }
     const qual = err.kind === 'configured' ? 'navegador de NFSE_DANFSE_BROWSER' : 'navegador';
     throw new ArquivoDaNotaError(503, `${qual} não encontrado; baixe o XML`, { cause: err });
   }
-  await guardarPdf(outputDir, chave, pdf);
+  // Falha ao guardar não descarta o PDF já gerado: só fica sem cache.
+  await gravarPdfEmCache(outputDir, chave, pdf)
+    .catch((err: unknown) => avisar('PDF não foi guardado em cache', chave, err));
   return pdf;
 }
 
-// Grava ao lado e renomeia: PDF pela metade nunca fica com o nome que vale como cache.
-// Falha aqui não descarta o PDF já gerado: só fica sem cache.
-async function guardarPdf(outputDir: string, chave: string, pdf: Buffer): Promise<void> {
+/**
+ * Único escritor de danfse-<chave>.pdf (painel e e-mail). Grava ao lado e renomeia:
+ * PDF pela metade nunca fica com o nome que vale como cache.
+ */
+export async function gravarPdfEmCache(outputDir: string, chave: string, pdf: Buffer): Promise<void> {
   const temporario = join(outputDir, `.danfse-${chave}.${randomBytes(6).toString('hex')}.tmp`);
   try {
     await writeFile(temporario, pdf, { flag: 'wx' });
     await rename(temporario, caminhoDoPdf(outputDir, chave));
-  } catch (err: unknown) {
-    avisar('PDF não foi guardado em cache', chave, err);
   } finally {
     await rm(temporario, { force: true }).catch((err: unknown) => avisar('temporário do PDF ficou na pasta', chave, err));
   }
@@ -360,12 +405,17 @@ async function guardarPdf(outputDir: string, chave: string, pdf: Buffer): Promis
 const pdfsEmAndamento = new Map<string, Promise<Buffer>>();
 
 /** DANFSe em cache ou gerado do XML local (nunca ADN). Pedidos simultâneos dividem a mesma geração. */
-export function pdfDaNota(outputDir: string, chave: string, gerar: GerarPdf): Promise<Buffer> {
+export function pdfDaNota(
+  outputDir: string,
+  chave: string,
+  gerar: GerarPdf,
+  prazoMs = PRAZO_GERACAO_PDF_MS,
+): Promise<Buffer> {
   exigirChave(chave);
   const destino = caminhoDoPdf(outputDir, chave);
   let pedido = pdfsEmAndamento.get(destino);
   if (!pedido) {
-    pedido = lerOuGerarPdf(outputDir, chave, gerar).finally(() => pdfsEmAndamento.delete(destino));
+    pedido = lerOuGerarPdf(outputDir, chave, gerar, prazoMs).finally(() => pdfsEmAndamento.delete(destino));
     pdfsEmAndamento.set(destino, pedido);
   }
   return pedido;

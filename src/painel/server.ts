@@ -97,6 +97,8 @@ export interface PainelDependencies {
   buscarChaveNoXmlPorNdps?: typeof buscarChaveNoXmlPorNdps;
   outputDir?: string;
   gerarDanfsePdf?: GerarPdf;
+  /** Só para teste: o padrão é PRAZO_GERACAO_PDF_MS. */
+  prazoPdfMs?: number;
   dbPath?: string;
   defaults?: EmissaoInput;
   ambiente?: 1 | 2;
@@ -426,7 +428,7 @@ export function createPainelApp(deps: PainelDependencies = {}) {
   });
 
   app.get('/api/notas/:chave/pdf', async (req, res) => {
-    await enviarArquivo(req, res, 'pdf', (outputDir, chave) => pdfDaNota(outputDir, chave, gerarPdf));
+    await enviarArquivo(req, res, 'pdf', (outputDir, chave) => pdfDaNota(outputDir, chave, gerarPdf, deps.prazoPdfMs));
   });
 
   app.get('/api/config', (_req, res) => {

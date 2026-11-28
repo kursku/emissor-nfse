@@ -3,12 +3,11 @@
  * O DANFSe tenta o ADN e cai para a geração local quando necessário.
  */
 
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { Venda } from './store.js';
 import { obterDanfse } from './danfse.js';
 import type { ObterDanfseDeps } from './danfse.js';
 import { erroEnvioEmail, montarHtmlNota } from './email-validacao.js';
+import { gravarPdfEmCache } from './notas-locais.js';
 
 export interface EnviarEmailNotaDeps {
   obterDanfse?: typeof obterDanfse;
@@ -55,7 +54,7 @@ export async function enviarEmailNota(
   }
   if (pdf) {
     try {
-      writeFileSync(join(outputDir, `danfse-${chave}.pdf`), pdf);
+      await gravarPdfEmCache(outputDir, chave, pdf);
     } catch {
       console.warn('  DANFSe: PDF não salvo; anexo mantido');
     }

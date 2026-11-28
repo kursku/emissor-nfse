@@ -36,6 +36,7 @@ const geraPdfFalso = async () => Buffer.from(PDF_FALSO);
 async function comPainel(
   usar: (ambiente: Ambiente) => Promise<void>,
   gerar: (xml: string) => Promise<Buffer> = geraPdfFalso,
+  prazoPdfMs?: number,
 ): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "nfse-arquivos-"));
   const dbPath = join(root, "emissor.db");
@@ -50,6 +51,7 @@ async function comPainel(
     panelPort: 0,
     dbPath,
     outputDir,
+    prazoPdfMs,
     gerarDanfsePdf: (xml) => {
       chamadas.push(xml);
       return gerar(xml);
@@ -410,6 +412,107 @@ test("sem gerador injetado, o painel usa o DANFSe local com o navegador do .env"
     if (anterior !== undefined) process.env["NFSE_DANFSE_BROWSER"] = anterior;
     await rm(root, { recursive: true, force: true });
   }
+});
+
+const pausa = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const DEMOROU: [number, unknown] = [504, { erro: "geração do PDF demorou demais; baixe o XML" }];
+
+test("geração que nunca termina responde 504 e a tentativa seguinte gera de novo", { timeout: 10_000 }, async () => {
+  const geracoes: Array<() => Promise<Buffer>> = [() => new Promise<Buffer>(() => {}), geraPdfFalso];
+  await comPainel(
+    async ({ base, outputDir, chamadas }) => {
+      const url = `${base}/api/notas/${CHAVE_A}/pdf`;
+      assert.deepEqual(await recusa(url), DEMOROU);
+      assert.deepEqual(daRaiz(outputDir), ["autorizacao"]);
+      assert.equal((await arquivo(url)).texto, PDF_FALSO);
+      assert.equal(chamadas.length, 2);
+    },
+    () => geracoes.shift()!(),
+    100,
+  );
+});
+
+test("resultado que chega depois do prazo não vai para o cache", async () => {
+  let entregar!: (pdf: Buffer) => void;
+  await comPainel(
+    async ({ base, outputDir }) => {
+      assert.deepEqual(await recusa(`${base}/api/notas/${CHAVE_A}/pdf`), DEMOROU);
+      entregar(Buffer.from(PDF_FALSO));
+      await pausa(100);
+      assert.deepEqual(daRaiz(outputDir), ["autorizacao"]);
+    },
+    () => new Promise<Buffer>((resolve) => { entregar = resolve; }),
+    100,
+  );
+});
+
+test("chaves diferentes geram uma de cada vez e o prazo só conta a própria geração", async () => {
+  let ativas = 0;
+  let maximo = 0;
+  await comPainel(
+    async ({ base, outputDir, chamadas }) => {
+      await writeFile(join(outputDir, "autorizacao", `${CHAVE_C}.xml`), XML_A.replace(CHAVE_A, CHAVE_C));
+      // Somadas passam do prazo: quem espera na fila não pode estourar por isso.
+      const respostas = await Promise.all(
+        [CHAVE_A, CHAVE_C].map((chave) => arquivo(`${base}/api/notas/${chave}/pdf`)),
+      );
+
+      assert.deepEqual(respostas.map((r) => r.status), [200, 200]);
+      assert.equal(chamadas.length, 2);
+      assert.equal(maximo, 1);
+    },
+    async () => {
+      maximo = Math.max(maximo, ++ativas);
+      await pausa(500);
+      ativas--;
+      return Buffer.from(PDF_FALSO);
+    },
+    800,
+  );
+});
+
+test("falha que chega depois do prazo ainda aparece no terminal", async () => {
+  let falhar!: (err: Error) => void;
+  const avisos: string[] = [];
+  await comPainel(
+    async ({ base }) => {
+      const originalWarn = console.warn;
+      console.warn = (mensagem: string) => { avisos.push(mensagem); };
+      try {
+        assert.deepEqual(await recusa(`${base}/api/notas/${CHAVE_A}/pdf`), DEMOROU);
+        falhar(new Error("browser morreu tarde"));
+        await pausa(50);
+      } finally {
+        console.warn = originalWarn;
+      }
+      assert.equal(avisos.filter((aviso) => aviso.includes("browser morreu tarde")).length, 1);
+    },
+    () => new Promise<Buffer>((_, rejeitar) => { falhar = rejeitar; }),
+    100,
+  );
+});
+
+test("XML vazio, só com espaços ou só com bytes nulos é recusado nas duas rotas", async () => {
+  await comPainel(async ({ base, outputDir, chamadas }) => {
+    await comAvisosCalados(async () => {
+      for (const vazio of ["", "  \r\n\t ", "\0\0\0\0"]) {
+        await writeFile(join(outputDir, "autorizacao", `${CHAVE_C}.xml`), vazio);
+        for (const tipo of ["xml", "pdf"]) {
+          assert.deepEqual(
+            await recusa(`${base}/api/notas/${CHAVE_C}/${tipo}`),
+            [422, { erro: "XML vazio na pasta de saída" }],
+          );
+        }
+      }
+    });
+    assert.equal(chamadas.length, 0);
+  });
+});
+
+test("o link do PDF não entrega a janela e o blob de linha trocada é solto", () => {
+  const html = readFileSync(new URL("./painel.html", import.meta.url), "utf8");
+  assert.match(html, /abrir\.rel = 'noopener';/);
+  assert.match(html, /if \(!status\.isConnected\) \{\s*URL\.revokeObjectURL\(url\);\s*return;/);
 });
 
 test("a linha da Nota abre por um botão com aria-expanded e a cópia é anunciada", () => {

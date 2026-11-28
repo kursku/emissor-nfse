@@ -477,6 +477,11 @@ async function baixarArquivo(detalhe, tipo) {
     salvar.href = url;
     salvar.download = chave + '.' + tipo;
     salvar.click();
+    // As linhas foram trocadas enquanto baixava: ninguém soltaria este endereço depois.
+    if (!status.isConnected) {
+      URL.revokeObjectURL(url);
+      return;
+    }
     status.textContent = nome + ' baixado. ';
     if (tipo !== 'pdf') {
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -486,6 +491,7 @@ async function baixarArquivo(detalhe, tipo) {
     const abrir = elemento('a', 'Abrir o PDF');
     abrir.href = url;
     abrir.target = '_blank';
+    abrir.rel = 'noopener';
     status.append(abrir);
   } catch (erro) {
     console.error(erro);
