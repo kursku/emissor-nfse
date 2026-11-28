@@ -1,16 +1,17 @@
 /**
  * Modelo de leitura das Notas: registro do banco + Venda + XML autorizado local.
- * Só lê: abre o banco como somente leitura e não grava arquivo.
+ * Abre o banco como somente leitura; o único arquivo gravado é o PDF em cache na pasta de saída.
  */
+import { randomBytes } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import xml2js from 'xml2js';
 
 import { chaveAcessoValida } from './chave-acesso.js';
-import { parseDanfse } from './danfse.js';
+import { DanfseBrowserUnavailableError, exigirPdf, parseDanfse } from './danfse.js';
 import { mascaraDoc, mascararDocumentos } from './mascara.js';
 import { momentoSP } from './montar-dps.js';
 import { parseValorMonetario } from './valor-monetario.js';
@@ -49,6 +50,9 @@ interface Registro {
   cpf_cnpj: string | null;
   data_venda: string | null;
 }
+
+const caminhoDoXml = (outputDir: string, chave: string) => join(outputDir, 'autorizacao', `${chave}.xml`);
+const caminhoDoPdf = (outputDir: string, chave: string) => join(outputDir, `danfse-${chave}.pdf`);
 
 type CamposDoXml = Pick<NotaListada, 'nNFSe' | 'competencia' | 'tomador' | 'documentoMascarado' | 'valor' | 'homologacao'>;
 
@@ -163,7 +167,7 @@ async function montarNota(registro: Registro, outputDir: string): Promise<NotaLi
   const chaveOk = chaveAcessoValida(chave);
   if (chaveOk) {
     try {
-      const caminho = join(outputDir, 'autorizacao', `${chave}.xml`);
+      const caminho = caminhoDoXml(outputDir, chave);
       const info = await stat(caminho);
       if (!info.isFile()) throw new Error('o caminho do XML não é um arquivo');
       temXml = true;
@@ -197,7 +201,7 @@ async function montarNota(registro: Registro, outputDir: string): Promise<NotaLi
     homologacao: doXml?.homologacao ?? false,
     idVenda: registro.id_venda,
     temXml,
-    temPdf: chaveOk && ehArquivo(join(outputDir, `danfse-${chave}.pdf`)),
+    temPdf: chaveOk && ehArquivo(caminhoDoPdf(outputDir, chave)),
   };
 }
 
@@ -249,4 +253,120 @@ export async function listarCompetencias(dbPath: string, outputDir: string): Pro
 export async function notasDaCompetencia(dbPath: string, outputDir: string, competencia: string) {
   const notas = (await lerNotas(dbPath, outputDir)).filter((nota) => nota.competencia === competencia);
   return { competencia, notas, ...fechar(notas) };
+}
+
+/** Recusa de entrega de um arquivo da Nota; a mensagem vai para a tela. */
+export class ArquivoDaNotaError extends Error {
+  constructor(
+    readonly status: 404 | 422 | 500 | 503,
+    motivo: string,
+    options?: ErrorOptions,
+  ) {
+    super(motivo, options);
+    this.name = 'ArquivoDaNotaError';
+  }
+}
+
+/** null: não existe. 'recusado': existe, mas não é arquivo regular dentro da pasta de saída. */
+async function lerDaSaida(outputDir: string, caminho: string): Promise<Buffer | 'recusado' | null> {
+  try {
+    const real = await realpath(caminho);
+    const dentro = relative(await realpath(outputDir), real);
+    if (dentro === '..' || dentro.startsWith(`..${sep}`) || isAbsolute(dentro)) return 'recusado';
+    if (!(await stat(real)).isFile()) return 'recusado';
+    return await readFile(real);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+// A chave vira nome de arquivo: quem chama precisa ter validado os 50 dígitos.
+function exigirChave(chave: string): void {
+  if (!chaveAcessoValida(chave)) throw new Error('chave de acesso inválida');
+}
+
+async function lerXmlDaSaida(outputDir: string, chave: string, ausente: string): Promise<Buffer> {
+  const xml = await lerDaSaida(outputDir, caminhoDoXml(outputDir, chave));
+  if (Buffer.isBuffer(xml)) return xml;
+  if (xml === null) throw new ArquivoDaNotaError(404, ausente);
+  avisar('XML recusado', chave, 'link para fora da pasta de saída ou não é arquivo');
+  throw new ArquivoDaNotaError(404, 'XML é link para fora da pasta de saída ou não é arquivo; não é servido');
+}
+
+export async function xmlDaNota(outputDir: string, chave: string): Promise<Buffer> {
+  exigirChave(chave);
+  return lerXmlDaSaida(outputDir, chave, 'XML autorizado não encontrado na pasta de saída');
+}
+
+// O CLI grava o mesmo nome sem renomear (email.ts): o cache pode estar pela metade.
+function pdfInteiro(bytes: Buffer, chave: string): boolean {
+  try {
+    exigirPdf(bytes);
+    return true;
+  } catch (err: unknown) {
+    avisar('PDF em cache corrompido', chave, err);
+    return false;
+  }
+}
+
+export type GerarPdf = (xml: string) => Promise<Buffer>;
+
+async function lerOuGerarPdf(outputDir: string, chave: string, gerar: GerarPdf): Promise<Buffer> {
+  const destino = caminhoDoPdf(outputDir, chave);
+  const guardado = await lerDaSaida(outputDir, destino);
+  if (guardado === 'recusado') {
+    avisar('PDF em cache recusado', chave, 'link para fora da pasta de saída ou não é arquivo');
+    throw new ArquivoDaNotaError(404, 'PDF em cache não é um arquivo da pasta de saída');
+  }
+  if (guardado && pdfInteiro(guardado, chave)) return guardado;
+
+  const ausente = guardado ? 'PDF em cache corrompido e sem XML para gerar' : 'sem PDF em cache e sem XML para gerar';
+  const xml = (await lerXmlDaSaida(outputDir, chave, ausente)).toString('utf8');
+  try {
+    if ((await parseDanfse(xml)).chaveAcesso !== chave) throw new Error('chave do XML diverge da Nota');
+  } catch (err: unknown) {
+    throw new ArquivoDaNotaError(422, 'XML inválido para gerar o PDF; baixe o XML', { cause: err });
+  }
+
+  let pdf: Buffer;
+  try {
+    pdf = exigirPdf(await gerar(xml));
+  } catch (err: unknown) {
+    if (!(err instanceof DanfseBrowserUnavailableError)) {
+      throw new ArquivoDaNotaError(500, 'falha ao gerar o PDF; baixe o XML', { cause: err });
+    }
+    const qual = err.kind === 'configured' ? 'navegador de NFSE_DANFSE_BROWSER' : 'navegador';
+    throw new ArquivoDaNotaError(503, `${qual} não encontrado; baixe o XML`, { cause: err });
+  }
+  await guardarPdf(outputDir, chave, pdf);
+  return pdf;
+}
+
+// Grava ao lado e renomeia: PDF pela metade nunca fica com o nome que vale como cache.
+// Falha aqui não descarta o PDF já gerado: só fica sem cache.
+async function guardarPdf(outputDir: string, chave: string, pdf: Buffer): Promise<void> {
+  const temporario = join(outputDir, `.danfse-${chave}.${randomBytes(6).toString('hex')}.tmp`);
+  try {
+    await writeFile(temporario, pdf, { flag: 'wx' });
+    await rename(temporario, caminhoDoPdf(outputDir, chave));
+  } catch (err: unknown) {
+    avisar('PDF não foi guardado em cache', chave, err);
+  } finally {
+    await rm(temporario, { force: true }).catch((err: unknown) => avisar('temporário do PDF ficou na pasta', chave, err));
+  }
+}
+
+const pdfsEmAndamento = new Map<string, Promise<Buffer>>();
+
+/** DANFSe em cache ou gerado do XML local (nunca ADN). Pedidos simultâneos dividem a mesma geração. */
+export function pdfDaNota(outputDir: string, chave: string, gerar: GerarPdf): Promise<Buffer> {
+  exigirChave(chave);
+  const destino = caminhoDoPdf(outputDir, chave);
+  let pedido = pdfsEmAndamento.get(destino);
+  if (!pedido) {
+    pedido = lerOuGerarPdf(outputDir, chave, gerar).finally(() => pdfsEmAndamento.delete(destino));
+    pdfsEmAndamento.set(destino, pedido);
+  }
+  return pedido;
 }

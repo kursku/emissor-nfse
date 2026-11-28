@@ -42,6 +42,17 @@
   .razao tfoot th, .razao tfoot td { background: #f1f5f9; border-top: 2px solid #1a1a2e; border-bottom: 0; font-size: .9rem; font-weight: 700; color: #1a1a2e; }
   .estimada, .homologacao { display: inline-block; white-space: nowrap; margin-top: .2rem; padding: .15rem .5rem; border-radius: 4px; background: #fef3c7; color: #78350f; font-size: .72rem; font-weight: 600; }
   .fech-rodape { margin: .8rem 0 0; font-size: .78rem; color: #555; }
+  .abre-nota { padding: .1rem .4rem; border: 1px solid #c6cad2; border-radius: 4px; background: #fff; font: inherit; color: inherit; cursor: pointer; }
+  .abre-nota::before { content: '\25B8  ' / ''; }
+  .abre-nota[aria-expanded="true"]::before { content: '\25BE  ' / ''; }
+  .razao .detalhe-nota td { background: #f8f9fc; overflow-wrap: anywhere; }
+  .detalhe-nota dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .8rem; margin: 0 0 .6rem; }
+  .detalhe-nota dt { color: #555; }
+  .detalhe-nota dd { margin: 0; }
+  .detalhe-nota button, .detalhe-nota a { padding: .2rem .6rem; border: 1px solid #c6cad2; border-radius: 4px; background: #fff; font: inherit; color: #1a1a2e; text-decoration: none; cursor: pointer; }
+  .detalhe-nota button:disabled { color: #767676; background: #f1f5f9; cursor: default; }
+  .detalhe-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+  .detalhe-nota [role="status"]:not(:empty) { margin-top: .5rem; }
   /* Contadores */
   .contadores { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: 1rem; }
   .contador { border-radius: 8px; padding: .5rem .9rem; min-width: 90px; text-align: center; border: 1px solid transparent; font: inherit; color: inherit; cursor: pointer; }
@@ -406,7 +417,124 @@ function celula(texto, classe) {
   return td;
 }
 
-function linhaDaNota(nota) {
+function elemento(tag, texto, classe) {
+  const el = document.createElement(tag);
+  el.textContent = texto;
+  if (classe) el.className = classe;
+  return el;
+}
+
+function botao(texto, aoClicar) {
+  const el = elemento('button', texto);
+  el.type = 'button';
+  el.addEventListener('click', aoClicar);
+  return el;
+}
+
+function avisoDaLinha(classe) {
+  const el = elemento('div', '', classe);
+  el.setAttribute('role', 'status');
+  return el;
+}
+
+async function copiarChave(campo, status) {
+  status.textContent = '';
+  try {
+    await navigator.clipboard.writeText(campo.textContent);
+    status.textContent = 'Chave copiada.';
+  } catch (erro) {
+    console.error(erro);
+    getSelection().selectAllChildren(campo);
+    status.textContent = 'Não foi possível copiar. A chave está selecionada: pressione Ctrl+C.';
+  }
+}
+
+// Endereços blob dos PDFs oferecidos nas linhas; soltos quando as linhas são trocadas.
+let pdfsNaTela = [];
+
+// Busca antes de salvar: a recusa do servidor precisa aparecer na linha, não virar download quebrado.
+async function baixarArquivo(detalhe, tipo) {
+  // Um status por arquivo: o resultado de um não apaga o do outro.
+  const status = detalhe.querySelector('.status-' + tipo);
+  // Sem desabilitar o botão, que perderia o foco do teclado.
+  if (status.dataset.ocupado) return;
+  status.dataset.ocupado = '1';
+  const chave = detalhe.dataset.chave;
+  const nome = tipo.toUpperCase();
+  status.textContent = 'Preparando o ' + nome + '...';
+  try {
+    const resposta = await fetch('/api/notas/' + encodeURIComponent(chave) + '/' + tipo);
+    if (!resposta.ok) {
+      const corpo = await resposta.json().catch(() => ({}));
+      status.textContent = nome + ' indisponível: ' + (corpo.erro || 'erro ' + resposta.status) + ' ';
+      if (tipo === 'pdf' && detalhe.dataset.temXml) {
+        status.append(botao('Baixar o XML', () => baixarArquivo(detalhe, 'xml')));
+      }
+      return;
+    }
+    const url = URL.createObjectURL(await resposta.blob());
+    const salvar = document.createElement('a');
+    salvar.href = url;
+    salvar.download = chave + '.' + tipo;
+    salvar.click();
+    status.textContent = nome + ' baixado. ';
+    if (tipo !== 'pdf') {
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      return;
+    }
+    pdfsNaTela.push(url);
+    const abrir = elemento('a', 'Abrir o PDF');
+    abrir.href = url;
+    abrir.target = '_blank';
+    status.append(abrir);
+  } catch (erro) {
+    console.error(erro);
+    status.textContent = 'Não foi possível baixar o ' + nome + '. Confira o terminal do painel.';
+  } finally {
+    delete status.dataset.ocupado;
+  }
+}
+
+function detalheDaNota(nota, id) {
+  const detalhe = document.createElement('tr');
+  detalhe.id = id;
+  detalhe.className = 'detalhe-nota';
+  detalhe.hidden = true;
+  detalhe.dataset.chave = nota.chave;
+  if (nota.temXml) detalhe.dataset.temXml = '1';
+
+  const chave = elemento('span', nota.chave);
+  const statusCopia = avisoDaLinha();
+  const valorDaChave = document.createElement('dd');
+  valorDaChave.append(chave, ' ', botao('Copiar chave', () => copiarChave(chave, statusCopia)), statusCopia);
+  const lista = document.createElement('dl');
+  lista.append(
+    elemento('dt', 'Chave de acesso'), valorDaChave,
+    elemento('dt', 'nDPS'), elemento('dd', nota.ndps),
+    elemento('dt', 'Competência'), elemento('dd', rotuloDaCompetencia(nota.competencia)),
+    elemento('dt', 'Venda de origem'), elemento('dd', nota.idVenda || '—'),
+  );
+
+  const xml = botao('Baixar XML', () => baixarArquivo(detalhe, 'xml'));
+  xml.disabled = !nota.temXml;
+  const pdf = botao('Baixar PDF', () => baixarArquivo(detalhe, 'pdf'));
+  pdf.disabled = !(nota.temPdf || nota.temXml);
+  const acoes = elemento('div', '', 'detalhe-acoes');
+  acoes.append(xml, pdf);
+  if (!nota.temXml) {
+    acoes.append(elemento('span', nota.temPdf
+      ? 'XML ausente ou ilegível na pasta de saída; confira o terminal do painel.'
+      : 'XML e PDF indisponíveis: arquivo ausente ou ilegível na pasta de saída; confira o terminal do painel.'));
+  }
+
+  const caixa = document.createElement('td');
+  caixa.colSpan = 5;
+  caixa.append(lista, acoes, avisoDaLinha('status-pdf'), avisoDaLinha('status-xml'));
+  detalhe.append(caixa);
+  return detalhe;
+}
+
+function linhaDaNota(nota, indice) {
   const tr = document.createElement('tr');
   tr.dataset.chave = nota.chave;
   const emissao = celula(dataDeEmissao(nota.emitidaEm));
@@ -424,14 +552,27 @@ function linhaDaNota(nota) {
     selo.textContent = 'homologação, fora do total';
     valor.append(document.createElement('br'), selo);
   }
+  const id = 'detalhe-nota-' + indice;
+  const detalhe = detalheDaNota(nota, id);
+  const abre = botao(nota.nNFSe || '—', () => {
+    detalhe.hidden = !detalhe.hidden;
+    abre.setAttribute('aria-expanded', String(!detalhe.hidden));
+  });
+  abre.className = 'abre-nota';
+  abre.setAttribute('aria-expanded', 'false');
+  abre.setAttribute('aria-controls', id);
+  // O nDPS distingue as Notas sem número, que se leriam todas iguais.
+  abre.prepend(elemento('span', 'Detalhes da Nota, nDPS ' + nota.ndps + ', número ', 'so-leitor'));
+  const numero = celula('', 'valor');
+  numero.append(abre);
   tr.append(
-    celula(nota.nNFSe || '—', 'valor'),
+    numero,
     emissao,
     celula(nota.tomador || '—'),
     celula(nota.documentoMascarado || '—'),
     valor,
   );
-  return tr;
+  return [tr, detalhe];
 }
 
 // O total é conferido contra a guia: o que o enfraquece precisa estar ao lado dele.
@@ -486,7 +627,9 @@ async function carregarFechamento() {
     const alerta = document.getElementById('fech-alerta');
     alerta.textContent = alertaDoTotal(mes.notas);
     alerta.hidden = !alerta.textContent;
-    document.getElementById('fech-notas').replaceChildren(...mes.notas.map(linhaDaNota));
+    pdfsNaTela.forEach(url => URL.revokeObjectURL(url));
+    pdfsNaTela = [];
+    document.getElementById('fech-notas').replaceChildren(...mes.notas.flatMap(linhaDaNota));
     document.getElementById('fech-conteudo').hidden = false;
     avisoFechamento('');
   } catch (erro) {
