@@ -2,7 +2,7 @@
  * Arquivos da Nota (XML e PDF) por HTTP, sobre uma pasta de saída temporária.
  * O gerador de PDF é falso: nenhum teste precisa de navegador. Dados falsos.
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -12,6 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { DanfseBrowserUnavailableError } from "../danfse.js";
+import { PRAZO_GERACAO_PDF_MS } from "../notas-locais.js";
 import { initDb, registrarNota, upsertVenda } from "../store.js";
 import { createPainelApp } from "./server.js";
 
@@ -260,7 +261,7 @@ test("pasta autorizacao que aponta para fora da saída não é servida", async (
     // Junction no Windows (não exige privilégio); symlink comum no resto.
     await symlink(fora, join(outputDir, "autorizacao"), "junction");
 
-    const recusado = [404, { erro: "XML é link para fora da pasta de saída ou não é arquivo; não é servido" }];
+    const recusado = [404, { erro: "XML é link, não é arquivo ou resolve fora da pasta de saída; não é servido" }];
     assert.deepEqual(await recusa(`${base}/api/notas/${CHAVE_A}/xml`), recusado);
     assert.deepEqual(await recusa(`${base}/api/notas/${CHAVE_A}/pdf`), recusado);
     assert.equal(chamadas.length, 0);
@@ -509,10 +510,255 @@ test("XML vazio, só com espaços ou só com bytes nulos é recusado nas duas ro
   });
 });
 
-test("o link do PDF não entrega a janela e o blob de linha trocada é solto", () => {
+test("o link do PDF não entrega a janela, e mês ou seção trocados soltam os arquivos", () => {
   const html = readFileSync(new URL("./painel.html", import.meta.url), "utf8");
   assert.match(html, /abrir\.rel = 'noopener';/);
-  assert.match(html, /if \(!status\.isConnected\) \{\s*URL\.revokeObjectURL\(url\);\s*return;/);
+  assert.match(html, /if \(atual !== 'fechamento'\) soltarArquivos\(\);/);
+  // Antes de qualquer retorno antecipado ou erro.
+  assert.match(html, /const pedido = \+\+pedidoFechamento;\s*soltarArquivos\(\);/);
+});
+
+test("o prazo do servidor passa do teto do navegador e o da página passa do servidor", () => {
+  const html = readFileSync(new URL("./painel.html", import.meta.url), "utf8");
+  assert.equal(PRAZO_GERACAO_PDF_MS, 70_000);
+  assert.match(html, /const LIMITE_ARQUIVO_MS = 90_000;/);
+});
+
+/** As funções de download da página, com DOM, fetch e URL falsos. */
+function paginaDeArquivos(responder: (url: string, sinal: AbortSignal) => Promise<unknown>) {
+  const html = readFileSync(new URL("./painel.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const fonte = /const LIMITE_ARQUIVO_MS[\s\S]*?(?=\nfunction detalheDaNota)/.exec(html)?.[0];
+  assert.ok(fonte, "funções de download não encontradas");
+
+  const criados: string[] = [];
+  const soltos: string[] = [];
+  const baixados: string[] = [];
+  const prazo = new AbortController();
+  const no = (texto = "") => ({ texto, filhos: [] as any[] });
+  const status = () => {
+    let texto = "";
+    const filhos: any[] = [];
+    return {
+      dataset: {} as Record<string, string>,
+      filhos,
+      get textContent() { return texto; },
+      set textContent(valor: string) { texto = valor; filhos.length = 0; },
+      append(filho: unknown) { filhos.push(filho); },
+    };
+  };
+  const linha = () => {
+    const porTipo = { pdf: status(), xml: status() };
+    return {
+      isConnected: true,
+      dataset: { chave: CHAVE_A, temXml: "1" },
+      status: porTipo,
+      querySelector: (seletor: string) => porTipo[seletor.endsWith("pdf") ? "pdf" : "xml"],
+    };
+  };
+  const funcoes = new Function(
+    "fetch", "URL", "document", "elemento", "botao", "AbortSignal", "console", "setTimeout",
+    `${fonte}\nreturn { baixarArquivo, soltarArquivos };`,
+  )(
+    (url: string, opcoes: { signal: AbortSignal }) => responder(url, opcoes.signal),
+    {
+      createObjectURL: () => { criados.push(`blob:${criados.length + 1}`); return criados.at(-1); },
+      revokeObjectURL: (url: string) => { soltos.push(url); },
+    },
+    { createElement: () => ({ click() { baixados.push((this as any).href); } }) },
+    (_tag: string, texto: string) => no(texto),
+    (texto: string) => no(texto),
+    { any: (sinais: AbortSignal[]) => AbortSignal.any(sinais), timeout: () => prazo.signal },
+    { error() {} },
+    () => {},
+  );
+  return { ...funcoes, linha, criados, soltos, baixados, prazo };
+}
+
+const respostaOk = async () => ({ ok: true, status: 200, blob: async () => ({}) });
+const respostaErro = (status: number) => async () => ({ ok: false, status, json: async () => ({ erro: "motivo" }) });
+const oferta = (linha: { status: { pdf: { filhos: Array<{ texto: string }> } } }) =>
+  linha.status.pdf.filhos.map((filho) => filho.texto);
+
+test("Baixar o XML só é oferecido quando a falha é do PDF", async () => {
+  for (const [codigo, esperado] of [
+    [500, ["Baixar o XML"]], [503, ["Baixar o XML"]], [504, ["Baixar o XML"]], [404, []], [422, []],
+  ] as Array<[number, string[]]>) {
+    const pagina = paginaDeArquivos(respostaErro(codigo));
+    const linha = pagina.linha();
+    await pagina.baixarArquivo(linha, "pdf");
+    assert.deepEqual(oferta(linha), esperado, String(codigo));
+    assert.equal(linha.status.pdf.textContent, "PDF indisponível: motivo ");
+  }
+});
+
+test("pedido sem resposta estoura o prazo da página, diz o motivo e libera o botão", async () => {
+  const pagina = paginaDeArquivos((_url, sinal) => new Promise((_, rejeitar) => {
+    sinal.addEventListener("abort", () => rejeitar(sinal.reason));
+  }));
+  const linha = pagina.linha();
+  const pedido = pagina.baixarArquivo(linha, "pdf");
+  pagina.prazo.abort(new DOMException("estourou", "TimeoutError"));
+  await pedido;
+
+  assert.equal(linha.status.pdf.textContent, "PDF indisponível: o painel demorou demais para responder; tente de novo. ");
+  assert.deepEqual(oferta(linha), ["Baixar o XML"]);
+  assert.equal(linha.status.pdf.dataset.ocupado, undefined);
+});
+
+test("resposta que chega depois de trocar de mês ou seção não baixa nem guarda nada", async () => {
+  for (const trocar of [
+    (pagina: any) => pagina.soltarArquivos(),
+    (_pagina: any, linha: any) => { linha.isConnected = false; },
+  ]) {
+    // Troca durante o fetch e durante a leitura do corpo.
+    for (const durante of ["fetch", "corpo"]) {
+      let linha: any;
+      const pagina: any = paginaDeArquivos(async () => {
+        if (durante === "fetch") trocar(pagina, linha);
+        return { ok: true, status: 200, blob: async () => { if (durante === "corpo") trocar(pagina, linha); return {}; } };
+      });
+      linha = pagina.linha();
+      await pagina.baixarArquivo(linha, "pdf");
+
+      assert.deepEqual([pagina.baixados, linha.status.pdf.filhos], [[], []], durante);
+      assert.deepEqual(pagina.soltos, pagina.criados);
+    }
+  }
+});
+
+test("trocar de tela cancela o pedido que está a caminho", async () => {
+  let sinal!: AbortSignal;
+  const pagina = paginaDeArquivos((_url, recebido) => new Promise((_, rejeitar) => {
+    sinal = recebido;
+    recebido.addEventListener("abort", () => rejeitar(recebido.reason));
+  }));
+  const linha = pagina.linha();
+  const pedido = pagina.baixarArquivo(linha, "pdf");
+  pagina.soltarArquivos();
+
+  assert.equal(sinal.aborted, true);
+  await pedido;
+  assert.equal(linha.status.pdf.dataset.ocupado, undefined);
+});
+
+test("o endereço do PDF é solto ao pedir de novo na linha e ao trocar de tela", async () => {
+  const pagina = paginaDeArquivos(respostaOk);
+  const linha = pagina.linha();
+  const outra = pagina.linha();
+
+  await pagina.baixarArquivo(linha, "pdf");
+  await pagina.baixarArquivo(outra, "pdf");
+  assert.deepEqual(pagina.soltos, []);
+  await pagina.baixarArquivo(linha, "pdf");
+  assert.deepEqual(pagina.soltos, ["blob:1"]);
+  pagina.soltarArquivos();
+  assert.deepEqual(pagina.soltos.sort(), ["blob:1", "blob:2", "blob:3"]);
+  assert.deepEqual(pagina.baixados, ["blob:1", "blob:2", "blob:3"]);
+});
+
+test("HEAD no PDF nunca gera: 404 sem cache, cabeçalhos com cache", async () => {
+  await comPainel(async ({ base, outputDir, chamadas }) => {
+    const url = `${base}/api/notas/${CHAVE_A}/pdf`;
+    assert.equal((await fetch(url, { method: "HEAD" })).status, 404);
+    await writeFile(join(outputDir, `danfse-${CHAVE_A}.pdf`), PDF_FALSO);
+    const comCache = await fetch(url, { method: "HEAD" });
+
+    assert.equal(comCache.status, 200);
+    assert.equal(comCache.headers.get("content-type"), "application/pdf");
+    assert.equal(chamadas.length, 0);
+  });
+});
+
+/** false: a plataforma não deixa criar o symlink. */
+async function ligar(alvo: string, caminho: string): Promise<boolean> {
+  try {
+    await symlink(alvo, caminho, "file");
+    return true;
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    return false;
+  }
+}
+
+test("symlink quebrado no nome do PDF ou do XML é recusado, sem gerar nem sobrescrever", async (t) => {
+  await comPainel(async ({ base, root, outputDir, chamadas }) => {
+    const pdf = join(outputDir, `danfse-${CHAVE_A}.pdf`);
+    if (!(await ligar(join(root, "nao-existe.pdf"), pdf))) return t.skip("sem permissão para criar symlink");
+    await ligar(join(root, "nao-existe.xml"), join(outputDir, "autorizacao", `${CHAVE_C}.xml`));
+
+    await comAvisosCalados(async () => {
+      assert.deepEqual(
+        await recusa(`${base}/api/notas/${CHAVE_A}/pdf`),
+        [404, { erro: "PDF em cache não é um arquivo da pasta de saída" }],
+      );
+      assert.deepEqual(
+        await recusa(`${base}/api/notas/${CHAVE_C}/xml`),
+        [404, { erro: "XML é link, não é arquivo ou resolve fora da pasta de saída; não é servido" }],
+      );
+    });
+    assert.equal(chamadas.length, 0);
+    assert.equal(lstatSync(pdf).isSymbolicLink(), true);
+  });
+});
+
+test("caminho que passa por arquivo ou por link em círculo responde 404, não 500", async () => {
+  await comPainel(async ({ base, outputDir }) => {
+    const autorizacao = join(outputDir, "autorizacao");
+    await rm(autorizacao, { recursive: true });
+    await writeFile(autorizacao, "arquivo no lugar da pasta");
+    await comAvisosCalados(async () => {
+      assert.equal((await recusa(`${base}/api/notas/${CHAVE_A}/xml`))[0], 404);
+
+      await rm(autorizacao);
+      await symlink(autorizacao, autorizacao, "junction");
+      assert.equal((await recusa(`${base}/api/notas/${CHAVE_A}/xml`))[0], 404);
+      assert.equal((await recusa(`${base}/api/notas/${CHAVE_A}/pdf`))[0], 404);
+    });
+    await rm(autorizacao);
+  });
+});
+
+async function notaListada(base: string, competencia = "2026-09") {
+  const response = await fetch(`${base}/api/notas?competencia=${competencia}`);
+  const { notas } = (await response.json()) as { notas: Array<Record<string, unknown>> };
+  const { temXml, temPdf, competenciaEstimada, valor } = notas[0];
+  return { temXml, temPdf, competenciaEstimada, valor };
+}
+
+test("a lista trata como ausente o XML que resolve fora da saída, com aviso", async () => {
+  await comPainel(async ({ base, root, outputDir }) => {
+    const fora = join(root, "fora");
+    await mkdir(fora);
+    await writeFile(join(fora, `${CHAVE_A}.xml`), XML_A);
+    await rm(join(outputDir, "autorizacao"), { recursive: true });
+    await symlink(fora, join(outputDir, "autorizacao"), "junction");
+    const avisos: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (mensagem: string) => { avisos.push(mensagem); };
+    try {
+      // Valor da Venda, não do XML de fora.
+      assert.deepEqual(await notaListada(base), { temXml: false, temPdf: false, competenciaEstimada: true, valor: 10 });
+    } finally {
+      console.warn = originalWarn;
+    }
+    assert.equal(avisos.filter((aviso) => aviso.includes("XML não usado") && aviso.includes(CHAVE_A)).length, 1);
+  });
+});
+
+test("temPdf só vale para arquivo regular, dentro da saída e não vazio", async () => {
+  await comPainel(async ({ base, root, outputDir }) => {
+    const pdf = join(outputDir, `danfse-${CHAVE_A}.pdf`);
+    await writeFile(pdf, "");
+    await comAvisosCalados(async () => {
+      assert.equal((await notaListada(base, "2026-10")).temPdf, false);
+      await writeFile(pdf, PDF_FALSO);
+      assert.equal((await notaListada(base, "2026-10")).temPdf, true);
+
+      await rm(pdf);
+      await writeFile(join(root, "fora.pdf"), PDF_FALSO);
+      if (await ligar(join(root, "fora.pdf"), pdf)) assert.equal((await notaListada(base, "2026-10")).temPdf, false);
+    });
+  });
 });
 
 test("a linha da Nota abre por um botão com aria-expanded e a cópia é anunciada", () => {

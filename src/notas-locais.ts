@@ -3,8 +3,9 @@
  * Abre o banco como somente leitura; o único arquivo gravado é o PDF em cache na pasta de saída.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
-import { readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import type { Stats } from 'node:fs';
+import { lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -151,10 +152,38 @@ function valorDaVenda(valor: unknown, ndps: number): number | null {
   return null;
 }
 
-function ehArquivo(caminho: string): boolean {
+const RECUSADO = 'link, não é arquivo ou resolve fora da pasta de saída';
+
+/** null: não existe. 'recusado': é link (mesmo quebrado), não é arquivo regular ou resolve fora da saída. */
+async function localizarNaSaida(
+  outputDir: string,
+  caminho: string,
+): Promise<{ real: string; info: Stats } | 'recusado' | null> {
   try {
-    return statSync(caminho).isFile();
-  } catch {
+    const info = await lstat(caminho);
+    if (!info.isFile()) return 'recusado';
+    // O arquivo pode ser comum e a pasta dele ser um link para fora.
+    const real = await realpath(caminho);
+    const dentro = relative(await realpath(outputDir), real);
+    if (dentro === '..' || dentro.startsWith(`..${sep}`) || isAbsolute(dentro)) return 'recusado';
+    return { real, info };
+  } catch (err: unknown) {
+    const { code } = err as NodeJS.ErrnoException;
+    // ENOTDIR: um pedaço do caminho é arquivo. ELOOP: links em círculo.
+    if (code === 'ENOTDIR') console.warn('[notas] um pedaço do caminho na pasta de saída é arquivo, não pasta');
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    if (code === 'ELOOP') return 'recusado';
+    throw err;
+  }
+}
+
+async function temPdfEmCache(outputDir: string, chave: string): Promise<boolean> {
+  try {
+    const achado = await localizarNaSaida(outputDir, caminhoDoPdf(outputDir, chave));
+    if (achado === 'recusado') avisar('PDF não usado', chave, RECUSADO);
+    return achado !== null && achado !== 'recusado' && achado.info.size > 0;
+  } catch (err: unknown) {
+    avisar('PDF não usado', chave, err);
     return false;
   }
 }
@@ -167,11 +196,13 @@ async function montarNota(registro: Registro, outputDir: string): Promise<NotaLi
   const chaveOk = chaveAcessoValida(chave);
   if (chaveOk) {
     try {
-      const caminho = caminhoDoXml(outputDir, chave);
-      const info = await stat(caminho);
-      if (!info.isFile()) throw new Error('o caminho do XML não é um arquivo');
-      temXml = true;
-      doXml = await lerXmlAutorizado(caminho, `${info.mtimeMs}:${info.size}`, chave);
+      const achado = await localizarNaSaida(outputDir, caminhoDoXml(outputDir, chave));
+      if (achado === 'recusado') {
+        avisar('XML não usado', chave, RECUSADO);
+      } else if (achado) {
+        temXml = true;
+        doXml = await lerXmlAutorizado(achado.real, `${achado.info.mtimeMs}:${achado.info.size}`, chave);
+      }
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') avisar('XML não usado', chave, err);
     }
@@ -201,7 +232,7 @@ async function montarNota(registro: Registro, outputDir: string): Promise<NotaLi
     homologacao: doXml?.homologacao ?? false,
     idVenda: registro.id_venda,
     temXml,
-    temPdf: chaveOk && ehArquivo(caminhoDoPdf(outputDir, chave)),
+    temPdf: chaveOk && await temPdfEmCache(outputDir, chave),
   };
 }
 
@@ -267,18 +298,15 @@ export class ArquivoDaNotaError extends Error {
   }
 }
 
-/** null: não existe. 'recusado': existe, mas não é arquivo regular dentro da pasta de saída. */
 async function lerDaSaida(outputDir: string, caminho: string): Promise<Buffer | 'recusado' | null> {
-  try {
-    const real = await realpath(caminho);
-    const dentro = relative(await realpath(outputDir), real);
-    if (dentro === '..' || dentro.startsWith(`..${sep}`) || isAbsolute(dentro)) return 'recusado';
-    if (!(await stat(real)).isFile()) return 'recusado';
-    return await readFile(real);
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+  const achado = await localizarNaSaida(outputDir, caminho);
+  if (achado === null) return null;
+  if (achado === 'recusado') return 'recusado';
+  // O arquivo pode sumir entre a conferência e a leitura: é ausência, não falha.
+  return readFile(achado.real).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return null;
     throw err;
-  }
+  });
 }
 
 // A chave vira nome de arquivo: quem chama precisa ter validado os 50 dígitos.
@@ -295,8 +323,8 @@ async function lerXmlDaSaida(outputDir: string, chave: string, ausente: string):
     throw new ArquivoDaNotaError(422, 'XML vazio na pasta de saída');
   }
   if (xml === null) throw new ArquivoDaNotaError(404, ausente);
-  avisar('XML recusado', chave, 'link para fora da pasta de saída ou não é arquivo');
-  throw new ArquivoDaNotaError(404, 'XML é link para fora da pasta de saída ou não é arquivo; não é servido');
+  avisar('XML recusado', chave, RECUSADO);
+  throw new ArquivoDaNotaError(404, 'XML é link, não é arquivo ou resolve fora da pasta de saída; não é servido');
 }
 
 export async function xmlDaNota(outputDir: string, chave: string): Promise<Buffer> {
@@ -315,10 +343,21 @@ function pdfInteiro(bytes: Buffer, chave: string): boolean {
   }
 }
 
+/** Só o que já está em cache: nunca gera (HEAD). */
+export async function pdfEmCache(outputDir: string, chave: string): Promise<Buffer> {
+  exigirChave(chave);
+  const guardado = await lerDaSaida(outputDir, caminhoDoPdf(outputDir, chave));
+  if (Buffer.isBuffer(guardado) && pdfInteiro(guardado, chave)) return guardado;
+  throw new ArquivoDaNotaError(404, 'sem PDF em cache');
+}
+
 export type GerarPdf = (xml: string) => Promise<Buffer>;
 
-/** Teto de uma geração. Chrome preso pode nunca fechar os pipes, e a promessa não termina. */
-export const PRAZO_GERACAO_PDF_MS = 45_000;
+/**
+ * Teto de uma geração, acima dos 60 s do execFile no danfse.ts. Chrome preso pode nunca fechar
+ * os pipes, e a promessa não termina.
+ */
+export const PRAZO_GERACAO_PDF_MS = 70_000;
 
 // Só desiste de esperar: o processo do navegador continua por conta do danfse.ts.
 async function comPrazo(geracao: Promise<Buffer>, prazoMs: number, chave: string): Promise<Buffer> {
@@ -357,7 +396,7 @@ async function lerOuGerarPdf(outputDir: string, chave: string, gerar: GerarPdf, 
   const destino = caminhoDoPdf(outputDir, chave);
   const guardado = await lerDaSaida(outputDir, destino);
   if (guardado === 'recusado') {
-    avisar('PDF em cache recusado', chave, 'link para fora da pasta de saída ou não é arquivo');
+    avisar('PDF em cache recusado', chave, RECUSADO);
     throw new ArquivoDaNotaError(404, 'PDF em cache não é um arquivo da pasta de saída');
   }
   if (guardado && pdfInteiro(guardado, chave)) return guardado;

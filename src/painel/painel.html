@@ -336,6 +336,7 @@ function mostrarSecao() {
   // Fora do Fechamento, a resposta que chegar depois não pode mexer na URL nem pedir o mês.
   if (atual === 'fechamento') carregarFechamento();
   else pedidoFechamento++;
+  if (atual !== 'fechamento') soltarArquivos();
 }
 document.querySelectorAll('nav a[data-secao]').forEach(a => {
   a.addEventListener('click', e => {
@@ -449,8 +450,24 @@ async function copiarChave(campo, status) {
   }
 }
 
-// Endereços blob dos PDFs oferecidos nas linhas; soltos quando as linhas são trocadas.
-let pdfsNaTela = [];
+// Maior que o prazo do servidor (70 s), para o motivo dele chegar primeiro.
+const LIMITE_ARQUIVO_MS = 90_000;
+// Endereço blob do PDF de cada linha.
+const pdfsNaTela = new Map();
+// Abortado quando mês ou seção mudam: o que estava a caminho não vale mais.
+let telaDasNotas = new AbortController();
+
+function soltarPdf(detalhe) {
+  const url = pdfsNaTela.get(detalhe);
+  if (url) URL.revokeObjectURL(url);
+  pdfsNaTela.delete(detalhe);
+}
+
+function soltarArquivos() {
+  telaDasNotas.abort();
+  telaDasNotas = new AbortController();
+  [...pdfsNaTela.keys()].forEach(soltarPdf);
+}
 
 // Busca antes de salvar: a recusa do servidor precisa aparecer na linha, não virar download quebrado.
 async function baixarArquivo(detalhe, tipo) {
@@ -461,41 +478,53 @@ async function baixarArquivo(detalhe, tipo) {
   status.dataset.ocupado = '1';
   const chave = detalhe.dataset.chave;
   const nome = tipo.toUpperCase();
+  const tela = telaDasNotas.signal;
+  // Conferido depois de cada espera: fora da tela, nada de download nem link.
+  const saiu = () => tela.aborted || !detalhe.isConnected;
+  const oferecerXml = () => {
+    if (tipo === 'pdf' && detalhe.dataset.temXml) status.append(botao('Baixar o XML', () => baixarArquivo(detalhe, 'xml')));
+  };
+  if (tipo === 'pdf') soltarPdf(detalhe);
   status.textContent = 'Preparando o ' + nome + '...';
   try {
-    const resposta = await fetch('/api/notas/' + encodeURIComponent(chave) + '/' + tipo);
+    const resposta = await fetch('/api/notas/' + encodeURIComponent(chave) + '/' + tipo,
+      { signal: AbortSignal.any([tela, AbortSignal.timeout(LIMITE_ARQUIVO_MS)]) });
+    if (saiu()) return;
     if (!resposta.ok) {
       const corpo = await resposta.json().catch(() => ({}));
+      if (saiu()) return;
       status.textContent = nome + ' indisponível: ' + (corpo.erro || 'erro ' + resposta.status) + ' ';
-      if (tipo === 'pdf' && detalhe.dataset.temXml) {
-        status.append(botao('Baixar o XML', () => baixarArquivo(detalhe, 'xml')));
-      }
+      // O XML só é oferecido em falha de geração (5xx): 404 e 422 ficam só com o motivo.
+      if (resposta.status >= 500) oferecerXml();
       return;
     }
-    const url = URL.createObjectURL(await resposta.blob());
+    const conteudo = await resposta.blob();
+    if (saiu()) return;
+    const url = URL.createObjectURL(conteudo);
     const salvar = document.createElement('a');
     salvar.href = url;
     salvar.download = chave + '.' + tipo;
     salvar.click();
-    // As linhas foram trocadas enquanto baixava: ninguém soltaria este endereço depois.
-    if (!status.isConnected) {
-      URL.revokeObjectURL(url);
-      return;
-    }
     status.textContent = nome + ' baixado. ';
     if (tipo !== 'pdf') {
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
       return;
     }
-    pdfsNaTela.push(url);
+    pdfsNaTela.set(detalhe, url);
     const abrir = elemento('a', 'Abrir o PDF');
     abrir.href = url;
     abrir.target = '_blank';
     abrir.rel = 'noopener';
     status.append(abrir);
   } catch (erro) {
+    if (saiu()) return;
     console.error(erro);
-    status.textContent = 'Não foi possível baixar o ' + nome + '. Confira o terminal do painel.';
+    if (erro.name === 'TimeoutError') {
+      status.textContent = nome + ' indisponível: o painel demorou demais para responder; tente de novo. ';
+      oferecerXml();
+    } else {
+      status.textContent = 'Não foi possível baixar o ' + nome + '. Confira o terminal do painel.';
+    }
   } finally {
     delete status.dataset.ocupado;
   }
@@ -594,6 +623,7 @@ function alertaDoTotal(notas) {
 
 async function carregarFechamento() {
   const pedido = ++pedidoFechamento;
+  soltarArquivos();
   // Número de outro mês não pode ficar na tela enquanto o novo carrega.
   document.getElementById('fech-conteudo').hidden = true;
   avisoFechamento('Carregando...');
@@ -633,8 +663,6 @@ async function carregarFechamento() {
     const alerta = document.getElementById('fech-alerta');
     alerta.textContent = alertaDoTotal(mes.notas);
     alerta.hidden = !alerta.textContent;
-    pdfsNaTela.forEach(url => URL.revokeObjectURL(url));
-    pdfsNaTela = [];
     document.getElementById('fech-notas').replaceChildren(...mes.notas.flatMap(linhaDaNota));
     document.getElementById('fech-conteudo').hidden = false;
     avisoFechamento('');

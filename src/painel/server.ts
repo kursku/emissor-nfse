@@ -29,6 +29,7 @@ import {
   listarCompetencias,
   notasDaCompetencia,
   pdfDaNota,
+  pdfEmCache,
   xmlDaNota,
 } from '../notas-locais.js';
 import type { GerarPdf } from '../notas-locais.js';
@@ -425,6 +426,11 @@ export function createPainelApp(deps: PainelDependencies = {}) {
 
   app.get('/api/notas/:chave/xml', async (req, res) => {
     await enviarArquivo(req, res, 'xml', xmlDaNota);
+  });
+
+  // Antes do GET, que o Express também usaria para HEAD: HEAD não pode abrir o navegador.
+  app.head('/api/notas/:chave/pdf', async (req, res) => {
+    await enviarArquivo(req, res, 'pdf', pdfEmCache);
   });
 
   app.get('/api/notas/:chave/pdf', async (req, res) => {
