@@ -35,6 +35,17 @@
   .fech-mes select { min-width: 190px; font-weight: 600; }
   .fech-total { font-size: 2.4rem; font-weight: 700; margin-top: 1rem; font-variant-numeric: tabular-nums; }
   .fech-quantidade { color: #555; margin-bottom: 1rem; }
+  .das { border: 1px solid #c6cad2; border-radius: 8px; padding: .8rem; margin-bottom: 1rem; font-variant-numeric: tabular-nums; }
+  .das h3 { margin: 0; font-size: .95rem; }
+  .das input { margin-top: .3rem; }
+  .das-motivo { display: block; margin-top: .2rem; font-size: .8rem; color: #991b1b; }
+  .das [aria-invalid="true"] { border: 2px solid #991b1b; }
+  .das-resultado { margin: .8rem 0 .4rem; font-size: 1.05rem; font-weight: 600; }
+  .das-resultado[data-veredito="confere"] { color: #065f46; }
+  .das-resultado[data-veredito="confere"]::before { content: '\2713  ' / ''; }
+  .das-resultado[data-veredito="diverge"] { color: #991b1b; }
+  .das-resultado[data-veredito="diverge"]::before { content: '\2715  ' / ''; }
+  .das-condicao { margin: 0; font-size: .8rem; color: #555; }
   .fech-tabela { overflow-x: auto; }
   .razao { font-variant-numeric: tabular-nums; }
   .razao .valor { text-align: right; white-space: nowrap; }
@@ -155,9 +166,30 @@
   </div>
   <p class="vazio" id="fech-aviso" role="status">Carregando...</p>
   <div id="fech-conteudo" hidden>
-    <div class="fech-total" id="fech-total"></div>
-    <div class="fech-quantidade" id="fech-quantidade"></div>
-    <p class="aviso" id="fech-alerta" role="status" hidden></p>
+    <div id="fech-resumo">
+      <div class="fech-total" id="fech-total"></div>
+      <div class="fech-quantidade" id="fech-quantidade"></div>
+      <p class="aviso" id="fech-alerta" role="status" hidden></p>
+    </div>
+    <section class="das" aria-labelledby="das-titulo">
+      <h3 id="das-titulo">Conferência do DAS (estimativa)</h3>
+      <div class="row2">
+        <div>
+          <label for="das-aliquota">Alíquota efetiva da guia deste mês (%)</label>
+          <input type="text" id="das-aliquota" inputmode="decimal" autocomplete="off" aria-describedby="das-aliquota-motivo">
+          <span class="das-motivo" id="das-aliquota-motivo"></span>
+        </div>
+        <div>
+          <label for="das-guia">Valor da guia (R$), não é salvo</label>
+          <input type="text" id="das-guia" inputmode="decimal" autocomplete="off" aria-describedby="das-guia-motivo">
+          <span class="das-motivo" id="das-guia-motivo"></span>
+        </div>
+      </div>
+      <p class="das-resultado" id="das-resultado" role="status" aria-live="polite">Carregando...</p>
+      <p class="aviso" id="das-estimada" hidden>O total desta competência é estimado: há Nota sem XML legível.</p>
+      <p class="das-condicao">Use a alíquota impressa na guia deste mês. O resultado é uma estimativa: a conferência só vale se o DAS foi calculado pelo regime de competência. No regime de caixa, a base é a receita recebida no mês.</p>
+    </section>
+    <div id="fech-livro">
     <div class="fech-tabela">
       <table class="razao">
         <thead>
@@ -168,6 +200,7 @@
       </table>
     </div>
     <p class="fech-rodape">Total das Notas autorizadas registradas no banco. Cancelamentos e substituições não são refletidos.</p>
+    </div>
   </div>
 </section>
 
@@ -638,6 +671,7 @@ async function carregarFechamento() {
       return;
     }
     if (competenciaDaUrl() !== atual) history.replaceState(null, '', urlDaCompetencia(atual));
+    abrirDas(atual);
 
     const meses = lista.map(c => c.competencia);
     if (!meses.includes(atual)) meses.push(atual);
@@ -652,7 +686,13 @@ async function carregarFechamento() {
     const mes = await buscarJson('/api/notas?competencia=' + atual);
     if (pedido !== pedidoFechamento) return;
     // Mês só de homologação tem quantidade 0 e ainda mostra as linhas.
+    const semLinhas = mes.notas.length === 0;
+    // O aviso sai da mesma resposta que o total: outra leitura dos XMLs pode divergir.
+    mostrarDas(mes.total, !semLinhas, mes.notas.some(n => n.competenciaEstimada));
+    document.getElementById('fech-resumo').hidden = semLinhas;
+    document.getElementById('fech-livro').hidden = semLinhas;
     if (mes.notas.length === 0) {
+      document.getElementById('fech-conteudo').hidden = false;
       avisoFechamento('Nenhuma Nota nesta competência.');
       return;
     }
@@ -671,6 +711,94 @@ async function carregarFechamento() {
     if (pedido === pedidoFechamento) avisoFechamento('Não foi possível ler as Notas. Recarregue a página e confira o terminal do painel.');
   }
 }
+
+// --- Conferência do DAS (só no navegador; a alíquota fica no localStorage, por competência) ---
+const dasAliquota = document.getElementById('das-aliquota');
+const dasGuia = document.getElementById('das-guia');
+const dasMes = { competencia: '', total: 0, temNotas: false };
+let das = null;
+
+const chaveDaAliquota = () => 'nfse-painel:das-aliquota:' + dasMes.competencia;
+
+// Sem localStorage (modo privado, cota), o cartão segue funcionando e só não lembra a alíquota.
+function aliquotaSalva() {
+  try {
+    return localStorage.getItem(chaveDaAliquota()) || '';
+  } catch (erro) {
+    console.warn('Alíquota salva não lida:', erro);
+    return '';
+  }
+}
+
+function salvarAliquota() {
+  try {
+    if (das.lerAliquota(dasAliquota.value).valor === null) localStorage.removeItem(chaveDaAliquota());
+    else localStorage.setItem(chaveDaAliquota(), dasAliquota.value);
+  } catch (erro) {
+    console.warn('Alíquota não guardada:', erro);
+    // A alíquota antiga não pode voltar no lugar da que não foi gravada.
+    try { localStorage.removeItem(chaveDaAliquota()); } catch (e) { console.warn('Alíquota antiga não removida:', e); }
+  }
+}
+
+function abrirDas(competencia) {
+  if (competencia === dasMes.competencia) return;
+  dasMes.competencia = competencia;
+  dasAliquota.value = aliquotaSalva();
+  dasGuia.value = '';
+}
+
+function mostrarDas(total, temNotas, estimada) {
+  dasMes.total = total;
+  dasMes.temNotas = temNotas;
+  document.getElementById('das-estimada').hidden = !estimada;
+  atualizarDas();
+}
+
+function motivoDoCampo(campo, { motivo }) {
+  campo.setAttribute('aria-invalid', String(!!motivo));
+  document.getElementById(campo.id + '-motivo').textContent = motivo;
+}
+
+function resultadoDas(texto, veredito = '') {
+  const resultado = document.getElementById('das-resultado');
+  resultado.dataset.veredito = veredito;
+  // Texto igual não é reescrito, para o leitor de tela não repetir o anúncio.
+  if (resultado.textContent !== texto) resultado.textContent = texto;
+}
+
+function atualizarDas() {
+  if (!das) return;
+  const aliquota = das.lerAliquota(dasAliquota.value);
+  const guia = das.lerValorGuia(dasGuia.value);
+  motivoDoCampo(dasAliquota, aliquota);
+  motivoDoCampo(dasGuia, guia);
+  if (!dasMes.temNotas) return resultadoDas('Sem resultado: não há Notas nesta competência.');
+  if (!(dasMes.total > 0)) return resultadoDas('Sem resultado: o total da competência é zero.');
+  if (aliquota.motivo || guia.motivo) return resultadoDas('Sem resultado: corrija o campo marcado.');
+  const { esperado, diferenca, confere } = das.conferirDas(dasMes.total, aliquota.valor, guia.valor);
+  if (esperado === null) return resultadoDas('Informe a alíquota para ver o DAS esperado.');
+  const previsto = 'DAS esperado (estimativa): ' + brl.format(esperado) + '.';
+  if (confere === null) return resultadoDas(previsto + ' Informe o valor da guia.');
+  if (confere) return resultadoDas(previsto + ' Resultado: confere.', 'confere');
+  resultadoDas(previsto + ' Resultado: diverge em ' + brl.format(Math.abs(diferenca)) +
+    ', guia ' + (diferenca > 0 ? 'acima' : 'abaixo') + ' do esperado.', 'diverge');
+}
+
+dasAliquota.addEventListener('input', () => {
+  if (das) salvarAliquota();
+  atualizarDas();
+});
+dasGuia.addEventListener('input', atualizarDas);
+import('/das.mjs').then(modulo => {
+  das = modulo;
+  // O que foi digitado antes de o módulo chegar ainda precisa ser guardado.
+  if (dasAliquota.value) salvarAliquota();
+  atualizarDas();
+}).catch(erro => {
+  console.error(erro);
+  resultadoDas('Conferência indisponível. Recarregue a página.');
+});
 
 document.getElementById('fech-competencia').addEventListener('change', e => irParaCompetencia(e.target.value));
 document.getElementById('fech-anterior').addEventListener('click', () => irParaCompetencia(vizinhas(competenciaDaUrl()).anterior));

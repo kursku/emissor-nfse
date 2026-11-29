@@ -352,10 +352,12 @@ export function createPainelApp(deps: PainelDependencies = {}) {
     res.type('html').send(html);
   });
 
-  app.get('/painel-payload.mjs', (_req, res) => {
-    res.set('Cache-Control', 'no-store');
-    res.type('application/javascript').send(readFileSync(join(__dirname, 'painel-payload.mjs'), 'utf8'));
-  });
+  for (const modulo of ['painel-payload.mjs', 'das.mjs']) {
+    app.get('/' + modulo, (_req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.type('application/javascript').send(readFileSync(join(__dirname, modulo), 'utf8'));
+    });
+  }
 
   app.get('/api/defaults', async (_req, res) => {
     const defaults = deps.defaults ?? DEFAULTS;

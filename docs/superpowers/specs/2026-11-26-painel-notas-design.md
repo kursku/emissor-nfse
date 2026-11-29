@@ -97,6 +97,7 @@ O banco é aberto como já é hoje no painel. Nenhuma rota nova escreve nada.
 
 - O repo é público. Fixtures e prints commitados usam só dados sintéticos.
 - A alíquota digitada errada dá "diverge" falso. É só leitura, então não causa dano, mas a interface deixa claro que a alíquota é a da guia do mês.
+- A conferência do DAS é uma estimativa. Ela só vale quando o DAS foi calculado pelo regime de competência. No regime de caixa, a base é a receita recebida no mês, que pode diferir do total das Notas da competência. Por isso um "confere" não confirma o cálculo, e a interface diz essa condição ao lado do resultado.
 - A geração local do PDF depende do navegador do sistema (`NFSE_DANFSE_BROWSER`). Sem ele, o botão de PDF mostra o erro e oferece o XML.
 
 ## Decisões
