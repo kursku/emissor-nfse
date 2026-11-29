@@ -52,7 +52,8 @@ Rotas novas, todas só leitura:
 - `GET /api/notas?competencia=AAAA-MM`: devolve `{competencia, notas: [...], total, quantidade, orfas: [...], xmlsNaoLidos, orfasIndisponiveis?}`.
   - Cada órfã: `{chave, ndps, nNFSe, tomador, valor, homologacao, temXml, temPdf}`. Órfã nunca é somada.
   - `xmlsNaoLidos`: XMLs sem registro em `autorizacao/` que não puderam ser usados (ilegível, nome ou chave divergente, sem competência, link ou fora da pasta de saída). Vale para a pasta toda, não para o mês.
-  - `orfasIndisponiveis`: só aparece quando `autorizacao/` não pôde ser listada, com o motivo.
+  - `orfasIndisponiveis`: só aparece quando a busca não rodou (`autorizacao/` ausente, que é link, que não é pasta ou que não pôde ser listada), com o motivo.
+  - No cartão do DAS, órfã de produção no mês ou busca que não rodou suspendem o veredito; `xmlsNaoLidos` e `foraDoTotal` só acrescentam uma ressalva.
   - XML modificado há menos de 60 s não conta como órfã nem como não lido: pode ser uma emissão em andamento.
   - Cada Nota: `{nNFSe, ndps, chave, emitidaEm, competencia, competenciaEstimada, tomador, documentoMascarado, valor, idVenda, temXml, temPdf}`.
   - Valor e tomador saem do XML autorizado quando ele existe (é a fonte fiscal). Sem XML, saem da Venda.

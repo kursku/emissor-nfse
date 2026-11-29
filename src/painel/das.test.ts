@@ -386,7 +386,7 @@ test('o cartão mantém a condição da estimativa escrita', () => {
   assert.match(html, /Conferência do DAS \(estimativa\)/);
   assert.match(html, /guia deste mês[^<]*regime de competência[^<]*regime de caixa/);
   // O DOM falso dos outros testes não vê a marcação nem a chamada que fica fora do recorte.
-  assert.match(html, /mes\.notas\.filter\(n => n\.valor == null && !n\.homologacao\)\.length, mes\.orfas, foraDoTotal\)/);
+  assert.match(html, /mes\.notas\.filter\(n => n\.valor == null && !n\.homologacao\)\.length, mes\.orfas, foraDoTotal,\s*mes\.orfasIndisponiveis, mes\.xmlsNaoLidos\)/);
   assert.match(html, /<p class="das-resultado" id="das-resultado">/);
   assert.match(html, /id="das-anuncio" role="status" aria-live="polite"/);
   assert.match(html, /<p class="das-lida" id="das-lida"><\/p>/);
@@ -466,4 +466,38 @@ test('a ressalva das Notas sem data é falada junto com o resultado', (t) => {
   t.mock.timers.tick(500);
 
   assert.match(c.el('das-anuncio').textContent, /confere\..*1 Nota\(s\) sem data válida podem pertencer a este mês\.$/);
+});
+
+test('busca de órfãs que não rodou suspende o veredito, com ou sem Notas no mês', () => {
+  const c = cartao(memoria().storage);
+  c.el('das-aliquota').value = '6';
+  c.el('das-guia').value = '600';
+  c.mostrarDas(10000, true, false, 0, [], 0, 'autorizacao/ é link');
+
+  const resultado = c.el('das-resultado');
+  assert.equal(resultado.dataset.veredito, '');
+  assert.match(resultado.textContent, /Diferença .*Notas fora do banco não foram procuradas; sem veredito\.$/);
+
+  c.mostrarDas(0, false, false, 0, [], 0, 'autorizacao/ é link');
+  assert.equal(
+    resultado.textContent,
+    'Nenhuma Nota no banco nesta competência; Notas fora do banco não foram procuradas.',
+  );
+});
+
+test('XML não lido ganha uma linha, falada, e mantém o veredito', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const c = cartao(memoria().storage);
+  c.el('das-aliquota').value = '6';
+  c.el('das-guia').value = '600';
+  c.mostrarDas(10000, true, false, 0, [], 0, undefined, 2);
+  t.mock.timers.tick(500);
+
+  assert.equal(c.el('das-resultado').dataset.veredito, 'confere');
+  assert.equal(c.el('das-nao-lidos').hidden, false);
+  assert.equal(c.el('das-nao-lidos').textContent, '2 XML(s) não lido(s) podem ser Notas deste mês.');
+  assert.match(c.el('das-anuncio').textContent, /2 XML\(s\) não lido\(s\) podem ser Notas deste mês\.$/);
+
+  c.mostrarDas(10000, true, false, 0);
+  assert.equal(c.el('das-nao-lidos').hidden, true);
 });

@@ -204,6 +204,7 @@
       <p class="so-leitor" id="das-anuncio" role="status" aria-live="polite"></p>
       <p class="aviso" id="das-estimada" hidden>O total desta competência é estimado: há Nota sem XML legível.</p>
       <p class="aviso" id="das-fora" hidden></p>
+      <p class="aviso" id="das-nao-lidos" hidden></p>
       <p class="das-condicao">Use a alíquota impressa na guia deste mês. O resultado é uma estimativa: a conferência só vale se o DAS foi calculado pelo regime de competência. No regime de caixa, a base é a receita recebida no mês.</p>
     </section>
     <div id="fech-livro">
@@ -747,7 +748,8 @@ async function carregarFechamento() {
     const semLinhas = mes.notas.length === 0;
     // O aviso sai da mesma resposta que o total: outra leitura dos XMLs pode divergir.
     mostrarDas(mes.total, !semLinhas, mes.notas.some(n => n.competenciaEstimada),
-      mes.notas.filter(n => n.valor == null && !n.homologacao).length, mes.orfas, foraDoTotal);
+      mes.notas.filter(n => n.valor == null && !n.homologacao).length, mes.orfas, foraDoTotal,
+      mes.orfasIndisponiveis, mes.xmlsNaoLidos);
     document.getElementById('fech-resumo').hidden = semLinhas;
     document.getElementById('fech-livro').hidden = semLinhas;
     // O alerta é montado antes da saída do mês sem linhas: as órfãs aparecem mesmo assim.
@@ -781,7 +783,7 @@ async function carregarFechamento() {
 // --- Conferência do DAS (só no navegador; a alíquota fica no localStorage, por competência) ---
 const dasAliquota = document.getElementById('das-aliquota');
 const dasGuia = document.getElementById('das-guia');
-const dasMes = { competencia: '', total: 0, temNotas: false, semValor: 0, orfas: 0, orfasFiscais: 0 };
+const dasMes = { competencia: '', total: 0, temNotas: false, semValor: 0, orfas: 0, orfasFiscais: 0, semBusca: false };
 let das = null;
 let esperaDoAnuncio;
 // Competência -> texto digitado e ainda não gravado. Só um "input" de verdade entra aqui.
@@ -846,14 +848,20 @@ function abrirDas(competencia) {
   }
 }
 
-function mostrarDas(total, temNotas, estimada, semValor, orfas = [], foraDoTotal = 0) {
+// Ressalva que não suspende o veredito: o que não tem mês pode ou não ser deste.
+function ressalvaDas(id, texto) {
+  const linha = document.getElementById(id);
+  linha.textContent = texto;
+  linha.hidden = !texto;
+}
+
+function mostrarDas(total, temNotas, estimada, semValor, orfas = [], foraDoTotal = 0, semBusca = '', xmlsNaoLidos = 0) {
+  dasMes.semBusca = !!semBusca;
   dasMes.orfas = orfas.length;
   // Órfã de homologação não tem valor fiscal: não mexe no veredito.
   dasMes.orfasFiscais = orfas.filter(o => !o.homologacao).length;
-  // Sem data não há mês: só uma ressalva, sem suspender o veredito.
-  const semData = document.getElementById('das-fora');
-  semData.textContent = foraDoTotal ? foraDoTotal + ' Nota(s) sem data válida podem pertencer a este mês.' : '';
-  semData.hidden = !foraDoTotal;
+  ressalvaDas('das-fora', foraDoTotal ? foraDoTotal + ' Nota(s) sem data válida podem pertencer a este mês.' : '');
+  ressalvaDas('das-nao-lidos', xmlsNaoLidos ? xmlsNaoLidos + ' XML(s) não lido(s) podem ser Notas deste mês.' : '');
   dasMes.total = total;
   dasMes.temNotas = temNotas;
   dasMes.semValor = semValor;
@@ -874,7 +882,7 @@ function resultadoDas(texto, veredito = '') {
   clearTimeout(esperaDoAnuncio);
   esperaDoAnuncio = setTimeout(() => {
     const anuncio = document.getElementById('das-anuncio');
-    const falado = [texto, ...['das-lida', 'das-fora'].map(id => document.getElementById(id).textContent)]
+    const falado = [texto, ...['das-lida', 'das-fora', 'das-nao-lidos'].map(id => document.getElementById(id).textContent)]
       .filter(Boolean).join(' ');
     if (anuncio.textContent !== falado) anuncio.textContent = falado;
   }, 500);
@@ -889,14 +897,18 @@ function atualizarDas() {
   // O que foi lido fica à vista: um ponto de milhar mal digitado aparece aqui.
   document.getElementById('das-lida').textContent = guia.valor === null ? '' : 'Guia lida: ' + brl.format(guia.valor);
   if (!dasMes.temNotas) {
-    return resultadoDas(dasMes.orfas
-      ? 'Nenhuma Nota no banco nesta competência; ' + dasMes.orfas + ' fora do banco, não somada(s).'
+    if (dasMes.orfas) {
+      return resultadoDas('Nenhuma Nota no banco nesta competência; ' + dasMes.orfas + ' fora do banco, não somada(s).');
+    }
+    return resultadoDas(dasMes.semBusca
+      ? 'Nenhuma Nota no banco nesta competência; Notas fora do banco não foram procuradas.'
       : 'Sem resultado: não há Notas nesta competência.');
   }
   // Com Nota fora da soma, nem "confere" nem "diverge" se sustentam.
   const faltas = [
     dasMes.semValor ? 'Total incompleto: ' + dasMes.semValor + ' Nota(s) sem valor fora da soma' : '',
     dasMes.orfasFiscais ? dasMes.orfasFiscais + ' Nota(s) fora do banco nesta competência' : '',
+    dasMes.semBusca ? 'Notas fora do banco não foram procuradas' : '',
   ].filter(Boolean);
   const incompleto = faltas.length ? faltas.join('; ') + '; sem veredito.' : '';
   if (!(dasMes.total > 0)) return resultadoDas(incompleto || 'Sem resultado: o total da competência é zero.');
