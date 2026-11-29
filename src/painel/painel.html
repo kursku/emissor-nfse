@@ -45,6 +45,8 @@
   .das-resultado[data-veredito="confere"]::before { content: '\2713  ' / ''; }
   .das-resultado[data-veredito="diverge"] { color: #991b1b; }
   .das-resultado[data-veredito="diverge"]::before { content: '\2715  ' / ''; }
+  .das-lida { margin: 0 0 .4rem; font-size: .85rem; }
+  .das-lida:empty { display: none; }
   .das-condicao { margin: 0; font-size: .8rem; color: #555; }
   .fech-tabela { overflow-x: auto; }
   .razao { font-variant-numeric: tabular-nums; }
@@ -185,7 +187,9 @@
           <span class="das-motivo" id="das-guia-motivo"></span>
         </div>
       </div>
-      <p class="das-resultado" id="das-resultado" role="status" aria-live="polite">Carregando...</p>
+      <p class="das-resultado" id="das-resultado">Carregando...</p>
+      <p class="das-lida" id="das-lida"></p>
+      <p class="so-leitor" id="das-anuncio" role="status" aria-live="polite"></p>
       <p class="aviso" id="das-estimada" hidden>O total desta competência é estimado: há Nota sem XML legível.</p>
       <p class="das-condicao">Use a alíquota impressa na guia deste mês. O resultado é uma estimativa: a conferência só vale se o DAS foi calculado pelo regime de competência. No regime de caixa, a base é a receita recebida no mês.</p>
     </section>
@@ -688,7 +692,8 @@ async function carregarFechamento() {
     // Mês só de homologação tem quantidade 0 e ainda mostra as linhas.
     const semLinhas = mes.notas.length === 0;
     // O aviso sai da mesma resposta que o total: outra leitura dos XMLs pode divergir.
-    mostrarDas(mes.total, !semLinhas, mes.notas.some(n => n.competenciaEstimada));
+    mostrarDas(mes.total, !semLinhas, mes.notas.some(n => n.competenciaEstimada),
+      mes.notas.filter(n => n.valor == null && !n.homologacao).length);
     document.getElementById('fech-resumo').hidden = semLinhas;
     document.getElementById('fech-livro').hidden = semLinhas;
     if (mes.notas.length === 0) {
@@ -715,8 +720,10 @@ async function carregarFechamento() {
 // --- Conferência do DAS (só no navegador; a alíquota fica no localStorage, por competência) ---
 const dasAliquota = document.getElementById('das-aliquota');
 const dasGuia = document.getElementById('das-guia');
-const dasMes = { competencia: '', total: 0, temNotas: false };
+const dasMes = { competencia: '', total: 0, temNotas: false, semValor: 0 };
 let das = null;
+let esperaDoAnuncio;
+let aliquotaPendente = false;
 
 const chaveDaAliquota = () => 'nfse-painel:das-aliquota:' + dasMes.competencia;
 
@@ -732,8 +739,9 @@ function aliquotaSalva() {
 
 function salvarAliquota() {
   try {
-    if (das.lerAliquota(dasAliquota.value).valor === null) localStorage.removeItem(chaveDaAliquota());
-    else localStorage.setItem(chaveDaAliquota(), dasAliquota.value);
+    // Valor inválido no meio da digitação não mexe no que está guardado.
+    if (!dasAliquota.value.trim()) localStorage.removeItem(chaveDaAliquota());
+    else if (das.lerAliquota(dasAliquota.value).valor !== null) localStorage.setItem(chaveDaAliquota(), dasAliquota.value);
   } catch (erro) {
     console.warn('Alíquota não guardada:', erro);
     // A alíquota antiga não pode voltar no lugar da que não foi gravada.
@@ -741,16 +749,31 @@ function salvarAliquota() {
   }
 }
 
+// Grava só quando a digitação termina: "54" é um começo válido de "547", que não é.
+function digitouAliquota() {
+  aliquotaPendente = true;
+  atualizarDas();
+}
+
+function guardarAliquotaDigitada() {
+  if (!das || !aliquotaPendente) return;
+  aliquotaPendente = false;
+  salvarAliquota();
+}
+
 function abrirDas(competencia) {
   if (competencia === dasMes.competencia) return;
+  // Voltar no navegador troca o mês sem disparar "change": guarda antes, ainda no mês antigo.
+  guardarAliquotaDigitada();
   dasMes.competencia = competencia;
   dasAliquota.value = aliquotaSalva();
   dasGuia.value = '';
 }
 
-function mostrarDas(total, temNotas, estimada) {
+function mostrarDas(total, temNotas, estimada, semValor) {
   dasMes.total = total;
   dasMes.temNotas = temNotas;
+  dasMes.semValor = semValor;
   document.getElementById('das-estimada').hidden = !estimada;
   atualizarDas();
 }
@@ -763,8 +786,14 @@ function motivoDoCampo(campo, { motivo }) {
 function resultadoDas(texto, veredito = '') {
   const resultado = document.getElementById('das-resultado');
   resultado.dataset.veredito = veredito;
-  // Texto igual não é reescrito, para o leitor de tela não repetir o anúncio.
-  if (resultado.textContent !== texto) resultado.textContent = texto;
+  resultado.textContent = texto;
+  // O leitor de tela só ouve depois da pausa na digitação; texto igual não é reescrito.
+  clearTimeout(esperaDoAnuncio);
+  esperaDoAnuncio = setTimeout(() => {
+    const anuncio = document.getElementById('das-anuncio');
+    const falado = [texto, document.getElementById('das-lida').textContent].filter(Boolean).join(' ');
+    if (anuncio.textContent !== falado) anuncio.textContent = falado;
+  }, 500);
 }
 
 function atualizarDas() {
@@ -773,27 +802,38 @@ function atualizarDas() {
   const guia = das.lerValorGuia(dasGuia.value);
   motivoDoCampo(dasAliquota, aliquota);
   motivoDoCampo(dasGuia, guia);
+  // O que foi lido fica à vista: um ponto de milhar mal digitado aparece aqui.
+  document.getElementById('das-lida').textContent = guia.valor === null ? '' : 'Guia lida: ' + brl.format(guia.valor);
   if (!dasMes.temNotas) return resultadoDas('Sem resultado: não há Notas nesta competência.');
-  if (!(dasMes.total > 0)) return resultadoDas('Sem resultado: o total da competência é zero.');
+  // Com Nota fora da soma, nem "confere" nem "diverge" se sustentam.
+  const incompleto = dasMes.semValor
+    ? 'Total incompleto: ' + dasMes.semValor + ' Nota(s) sem valor fora da soma; sem veredito.' : '';
+  if (!(dasMes.total > 0)) return resultadoDas(incompleto || 'Sem resultado: o total da competência é zero.');
   if (aliquota.motivo || guia.motivo) return resultadoDas('Sem resultado: corrija o campo marcado.');
   const { esperado, diferenca, confere } = das.conferirDas(dasMes.total, aliquota.valor, guia.valor);
   if (esperado === null) return resultadoDas('Informe a alíquota para ver o DAS esperado.');
   const previsto = 'DAS esperado (estimativa): ' + brl.format(esperado) + '.';
-  if (confere === null) return resultadoDas(previsto + ' Informe o valor da guia.');
+  if (confere === null) {
+    return resultadoDas([previsto, incompleto, 'Informe o valor da guia.'].filter(Boolean).join(' '));
+  }
+  if (incompleto) {
+    const sinal = diferenca > 0 ? '+' : diferenca < 0 ? '−' : '';
+    return resultadoDas(previsto + ' Diferença (guia − esperado): ' + sinal + brl.format(Math.abs(diferenca)) +
+      '. ' + incompleto);
+  }
   if (confere) return resultadoDas(previsto + ' Resultado: confere.', 'confere');
   resultadoDas(previsto + ' Resultado: diverge em ' + brl.format(Math.abs(diferenca)) +
     ', guia ' + (diferenca > 0 ? 'acima' : 'abaixo') + ' do esperado.', 'diverge');
 }
 
-dasAliquota.addEventListener('input', () => {
-  if (das) salvarAliquota();
-  atualizarDas();
-});
+dasAliquota.addEventListener('input', digitouAliquota);
+dasAliquota.addEventListener('change', guardarAliquotaDigitada);
+window.addEventListener('pagehide', guardarAliquotaDigitada);
 dasGuia.addEventListener('input', atualizarDas);
 import('/das.mjs').then(modulo => {
   das = modulo;
   // O que foi digitado antes de o módulo chegar ainda precisa ser guardado.
-  if (dasAliquota.value) salvarAliquota();
+  guardarAliquotaDigitada();
   atualizarDas();
 }).catch(erro => {
   console.error(erro);

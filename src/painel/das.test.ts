@@ -43,10 +43,18 @@ test('alíquota vazia ou zero e total zero dão resultado neutro', () => {
   assert.deepEqual(conferirDas(0, 5.47, 54.7), neutro);
 });
 
-test('guia vazia ou zero mostra o esperado, sem veredito', () => {
-  const semGuia = { esperado: 54.7, diferenca: null, confere: null };
-  assert.deepEqual(conferirDas(1000, 5.47, null), semGuia);
-  assert.deepEqual(conferirDas(1000, 5.47, 0), semGuia);
+test('só a guia vazia fica sem veredito; guia de R$ 0,00 diverge', () => {
+  assert.deepEqual(conferirDas(1000, 5.47, null), { esperado: 54.7, diferenca: null, confere: null });
+  assert.deepEqual(conferirDas(1000, 5.47, 0), { esperado: 54.7, diferenca: -54.7, confere: false });
+});
+
+test('entrada não finita ou negativa dá resultado neutro, sem lançar', () => {
+  const neutro = { esperado: null, diferenca: null, confere: null };
+  for (const ruim of [NaN, Infinity, -Infinity, -1]) {
+    assert.deepEqual(conferirDas(ruim, 5.47, 54.7), neutro, `total ${ruim}`);
+    assert.deepEqual(conferirDas(1000, ruim, 54.7), neutro, `alíquota ${ruim}`);
+    assert.deepEqual(conferirDas(1000, 5.47, ruim), neutro, `guia ${ruim}`);
+  }
 });
 
 test('lê a entrada em pt-BR, com ponto decimal, milhar, R$ e %', () => {
@@ -72,17 +80,29 @@ test('lê a entrada em pt-BR, com ponto decimal, milhar, R$ e %', () => {
 
 test('entrada inválida volta sem valor e com o motivo', () => {
   const ruim = (motivo: string) => ({ valor: null, motivo });
-  for (const texto of ['abc', '5,4,7', '1,234.56', '12.34,5', '1e3', '.', '5 47']) {
-    assert.deepEqual(lerValorGuia(texto), ruim('Digite um número, como 1.234,56.'), texto);
+  const formatos: [string, string[]][] = [
+    ['Digite um número, como 1.234,56.', ['abc', '1e3', '.', '5 47']],
+    ['Um número com ponto de milhar não começa com zero.', ['01.234', '00.500,00']],
+    ['Vírgula é dos centavos e ponto é do milhar, como 1.234,56.', ['1,234', '10,005', '1,234.56']],
+    ['Use uma só vírgula, para os centavos.', ['5,4,7', '1,234,567']],
+    ['Confira os pontos de milhar: cada grupo tem 3 dígitos, como 1.234,56.', ['12.34,5', '1.23.456']],
+  ];
+  for (const [motivo, textos] of formatos) {
+    for (const texto of textos) assert.deepEqual(lerValorGuia(texto), ruim(motivo), texto);
   }
   assert.deepEqual(lerValorGuia('-5'), ruim('O valor não pode ser negativo.'));
-  for (const texto of ['10,005', '0.005', '1234.567', '1.234,567']) {
+  assert.deepEqual(lerValorGuia('-R$ 5'), ruim('O valor não pode ser negativo.'));
+  for (const texto of ['0,005', '0.005', '1234,567', '1234.567', '1.234,567']) {
     assert.deepEqual(lerValorGuia(texto), ruim('Use no máximo 2 casas decimais.'), texto);
   }
   assert.deepEqual(lerValorGuia('9999999999999999'), ruim('Valor grande demais.'));
   assert.deepEqual(lerAliquota('cinco'), ruim('Digite um número, como 5,47.'));
   assert.deepEqual(lerAliquota('-1'), ruim('A alíquota não pode ser negativa.'));
   assert.deepEqual(lerAliquota('100,01'), ruim('A alíquota não pode passar de 100%.'));
+  assert.deepEqual(lerAliquota('5,4700006'), ruim('Use no máximo 4 casas decimais.'));
+  assert.deepEqual(lerAliquota('5,47251'), ruim('Use no máximo 4 casas decimais.'));
+  assert.deepEqual(lerAliquota('5,4725'), { valor: 5.4725, motivo: '' });
+  assert.deepEqual(lerAliquota('5,4,7'), ruim('Use um só separador decimal, como 5,47.'));
 });
 
 // Recorta o bloco do cartão de painel.html e roda com um DOM falso.
@@ -96,7 +116,7 @@ function cartao(storage: object) {
     (elementos[id] ??= { id, value: '', textContent: '', hidden: false, dataset: {}, setAttribute() {} });
   const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
   const funcoes = new Function('document', 'localStorage', 'brl', 'modulo', 'console',
-    html.slice(inicio, fim) + 'das = modulo; return { abrirDas, mostrarDas, atualizarDas, salvarAliquota };',
+    html.slice(inicio, fim) + 'das = modulo; return { abrirDas, mostrarDas, atualizarDas, salvarAliquota, digitouAliquota, guardarAliquotaDigitada };',
   )({ getElementById: el }, storage, brl, { conferirDas, lerAliquota, lerValorGuia }, { warn() {} });
   return { ...funcoes, el };
 }
@@ -151,10 +171,110 @@ test('localStorage que falha não quebra o cartão nem deixa a alíquota antiga 
   assert.match(bloqueado.el('das-resultado').textContent, /Informe o valor da guia/);
 });
 
+test('digitação inválida não apaga a alíquota guardada; só o campo vazio apaga', () => {
+  const dados = new Map<string, string>();
+  const { abrirDas, salvarAliquota, el } = cartao({
+    getItem: (k: string) => dados.get(k) ?? null,
+    setItem: (k: string, v: string) => dados.set(k, v),
+    removeItem: (k: string) => dados.delete(k),
+  });
+  const digitar = (texto: string) => {
+    el('das-aliquota').value = texto;
+    salvarAliquota();
+    return [...dados.values()];
+  };
+  abrirDas('2026-10');
+  assert.deepEqual(digitar('5,4'), ['5,4']);
+  assert.deepEqual(digitar('5,4x'), ['5,4']);
+  assert.deepEqual(digitar('%'), ['5,4']);
+  assert.deepEqual(digitar(''), []);
+});
+
+test('os começos válidos de uma alíquota errada não sobrescrevem a guardada', () => {
+  const dados = new Map([['nfse-painel:das-aliquota:2026-10', '5,47']]);
+  const { abrirDas, digitouAliquota, guardarAliquotaDigitada, el } = cartao({
+    getItem: (k: string) => dados.get(k) ?? null,
+    setItem: (k: string, v: string) => dados.set(k, v),
+    removeItem: (k: string) => dados.delete(k),
+  });
+  const digitar = (...passos: string[]) => {
+    for (const texto of passos) {
+      el('das-aliquota').value = texto;
+      digitouAliquota();
+    }
+  };
+  abrirDas('2026-10');
+  digitar('5', '54', '547');
+  assert.deepEqual([...dados.values()], ['5,47']);
+  guardarAliquotaDigitada();
+  assert.deepEqual([...dados.values()], ['5,47']);
+  // Troca de mês sem "change": o que foi digitado fica no mês em que foi digitado.
+  digitar('6');
+  abrirDas('2026-09');
+  assert.deepEqual([...dados], [['nfse-painel:das-aliquota:2026-10', '6']]);
+  // Sem digitação nova, a troca de mês não grava nada.
+  dados.set('nfse-painel:das-aliquota:2026-09', '7');
+  abrirDas('2026-10');
+  assert.equal(dados.get('nfse-painel:das-aliquota:2026-09'), '7');
+});
+
+test('total incompleto mostra esperado e diferença, e nunca "confere"', () => {
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  const resultado = () => el('das-resultado').textContent.replaceAll(' ', ' ');
+  mostrarDas(1000, true, false, 2);
+  el('das-aliquota').value = '5,47';
+  for (const [guia, diferenca] of [['54,70', 'R$ 0,00'], ['60', '+R$ 5,30'], ['0', '−R$ 54,70']]) {
+    el('das-guia').value = guia;
+    atualizarDas();
+    assert.equal(
+      resultado(),
+      `DAS esperado (estimativa): R$ 54,70. Diferença (guia − esperado): ${diferenca}. ` +
+        'Total incompleto: 2 Nota(s) sem valor fora da soma; sem veredito.',
+    );
+    assert.equal(el('das-resultado').dataset.veredito, '');
+  }
+  el('das-guia').value = '';
+  atualizarDas();
+  assert.match(resultado(), /54,70\. Total incompleto: 2 .*sem veredito\. Informe o valor da guia\./);
+  mostrarDas(0, true, false, 1);
+  assert.equal(resultado(), 'Total incompleto: 1 Nota(s) sem valor fora da soma; sem veredito.');
+  el('das-guia').value = '0';
+  mostrarDas(1000, true, false, 0);
+  assert.match(resultado(), /diverge em R\$ 54,70, guia abaixo/);
+});
+
+test('o resultado visível muda na hora; o anúncio espera 500 ms sem digitação', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  const anuncio = () => el('das-anuncio').textContent.replaceAll(' ', ' ');
+  mostrarDas(1000000, true, false, 0);
+  el('das-aliquota').value = '5,475';
+  el('das-guia').value = '54.750';
+  atualizarDas();
+  assert.match(el('das-resultado').textContent, /confere/);
+  assert.equal(el('das-lida').textContent.replaceAll(' ', ' '), 'Guia lida: R$ 54.750,00');
+  t.mock.timers.tick(499);
+  atualizarDas();
+  t.mock.timers.tick(499);
+  assert.equal(anuncio(), '');
+  t.mock.timers.tick(1);
+  assert.match(anuncio(), /confere\. Guia lida: R\$ 54\.750,00$/);
+  el('das-guia').value = 'x';
+  atualizarDas();
+  assert.equal(el('das-lida').textContent, '');
+});
+
 test('o cartão mantém a condição da estimativa escrita', () => {
   const html = readFileSync(new URL('./painel.html', import.meta.url), 'utf8');
   assert.match(html, /Conferência do DAS \(estimativa\)/);
   assert.match(html, /guia deste mês[^<]*regime de competência[^<]*regime de caixa/);
+  // O DOM falso dos outros testes não vê a marcação nem a chamada que fica fora do recorte.
+  assert.match(html, /mes\.notas\.filter\(n => n\.valor == null && !n\.homologacao\)\.length\)/);
+  assert.match(html, /<p class="das-resultado" id="das-resultado">/);
+  assert.match(html, /id="das-anuncio" role="status" aria-live="polite"/);
+  assert.match(html, /<p class="das-lida" id="das-lida"><\/p>/);
+  assert.match(html, /dasAliquota\.addEventListener\('change', guardarAliquotaDigitada\)/);
+  assert.match(html, /addEventListener\('pagehide', guardarAliquotaDigitada\)/);
 });
 
 test('o painel serve o módulo do DAS como JavaScript', async () => {
