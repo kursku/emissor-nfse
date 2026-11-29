@@ -194,6 +194,17 @@ test('erros com código continuam rejeitada, mesmo com alerta junto', async () =
   assert.deepEqual([r.corpo['resultado'], r.corpo['codigosSefin'], r.venda], ['rejeitada', ['E0116'], 'erro']);
 });
 
+test('cStat só é prova de recusa quando o valor inteiro é numérico', async () => {
+  for (const [cStat, resultado, venda] of [
+    ['204', 'rejeitada', 'erro'],
+    [204, 'rejeitada', 'erro'],
+    ['204-incompleto', 'incerta', 'a_verificar'],
+  ] as const) {
+    const r = await emitir({ emitirNfse: async () => ({ cStat }) });
+    assert.deepEqual([r.corpo['resultado'], r.venda], [resultado, venda], JSON.stringify(cStat));
+  }
+});
+
 test('chave sob response.data: autorizada', async () => {
   const r = await emitir({ emitirNfse: async () => ({ response: { data: { chNFSe: CHAVE } } }) });
   assert.deepEqual([r.corpo['resultado'], r.corpo['chaveAcesso'], r.venda], ['autorizada', CHAVE, 'emitida']);

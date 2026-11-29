@@ -1455,6 +1455,7 @@ let emissaoIncerta = false;
 let travaSoNaMemoria = false;
 const CHAVE_PENDENTE = 'nfse-painel:emissao-pendente';
 const PRAZO_EMISSAO_MS = 90_000;
+const TRAVA_ENTRE_ABAS = 'nfse-painel:emissao';
 
 // Sem `estado` e dentro do prazo: o pedido de outra aba, ou de antes da recarga, pode estar no ar.
 function emAndamento(pendente) {
@@ -1607,6 +1608,28 @@ async function emitirDoFormulario() {
   const { montarPayloadFormulario } = await import('/painel-payload.mjs');
   const payload = montarPayloadFormulario(Object.fromEntries(new FormData(form).entries()));
   if (!confirm('Emitir NFS-e REAL de ' + brl.format(payload.vServ) + ' para ' + payload.tomador.xNome + '?')) return;
+  if (!navigator.locks) {
+    return enviarPedido(payload, '\n\nEste navegador não protege contra duas abas: não emita em outra ao mesmo tempo.');
+  }
+  // Ler a chave e gravar a pendente não é atômico entre abas: a trava do navegador vai da leitura à resposta.
+  let admitida = false;
+  try {
+    await navigator.locks.request(TRAVA_ENTRE_ABAS, { ifAvailable: true }, (trava) => {
+      admitida = true;
+      if (trava) return enviarPedido(payload, '');
+      const pendente = lerPendente();
+      if (pendente) return travarPelaPendente(pendente);
+      travar();
+      mostrarResultado('Outra aba está emitindo. Confira em Vendas antes de emitir de novo.', 'erro');
+    });
+  } catch (err) {
+    if (admitida) throw err;
+    console.error(err);
+    mostrarResultado('A proteção entre abas falhou; nada foi enviado. Recarregue a página.', 'erro');
+  }
+}
+
+async function enviarPedido(payload, semGuarda) {
   // Outra aba pode ter começado enquanto a confirmação estava aberta.
   const deOutraAba = lerPendente();
   if (deOutraAba) {
@@ -1616,7 +1639,7 @@ async function emitirDoFormulario() {
   const btn = document.getElementById('btn-emitir');
   // Sem "disabled", que largaria o foco no body.
   btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Emitindo...';
-  mostrarResultado('Enviando para a SEFIN Nacional...');
+  mostrarResultado('Enviando para a SEFIN Nacional...' + semGuarda);
   // Guardada antes do pedido: recarregar com ele no ar não solta a emissão. Só o nome do Tomador.
   const pendente = { iniciadaEm: new Date().toISOString(), vServ: payload.vServ, tomador: payload.tomador.xNome };
   const guardada = guardarPendente(pendente);
@@ -1637,17 +1660,29 @@ async function emitirDoFormulario() {
     console.error(err);
   }
   btn.textContent = 'Emitir NFS-e (produção real)';
+  // A trava só é solta depois que o resultado está na tela: se escrevê-lo falhar, é incerta.
+  if (classe !== 'incerta') {
+    try {
+      mostrarResultado(textoDoResultado(classe, j, status) + semGuarda, classe === 'autorizada' ? 'ok' : 'erro');
+      esquecerPendente(pendente.iniciadaEm);
+      btn.removeAttribute('aria-disabled');
+    } catch (err) {
+      console.error(err);
+      classe = 'incerta';
+    }
+  }
   if (classe === 'incerta') {
     const marcada = guardarPendente({ ...pendente, estado: 'incerta' });
     travaSoNaMemoria = !guardada && !marcada;
     travar();
-  } else {
-    esquecerPendente(pendente.iniciadaEm);
-    btn.removeAttribute('aria-disabled');
+    mostrarResultado(textoDoResultado(classe, j, status) + semGuarda, 'erro');
   }
-  mostrarResultado(textoDoResultado(classe, j, status), classe === 'autorizada' ? 'ok' : 'erro');
   // A emissão pode deixar a venda em erro ou a_verificar: o selo precisa mostrar.
   carregarResumo();
+}
+
+function listaDeTextos(valor) {
+  return valor == null || (Array.isArray(valor) && valor.every((item) => typeof item === 'string'));
 }
 
 /** A classe do servidor só vale quando o resto da resposta não a contradiz. */
@@ -1655,14 +1690,16 @@ function classeDaResposta(status, j) {
   if (!j || typeof j !== 'object' || Array.isArray(j)) return 'incerta';
   // Pré-envio só no formato exato do servidor: qualquer outra coisa pode ter chegado à SEFIN.
   if (!('resultado' in j)) {
-    return [400, 403, 409, 422].includes(status) && typeof j.erro === 'string' ? 'pre-envio' : 'incerta';
+    return [400, 403, 409, 422].includes(status) && typeof j.erro === 'string'
+      && j.autorizada !== true && !j.chaveAcesso ? 'pre-envio' : 'incerta';
   }
   const ok = status >= 200 && status < 300;
   switch (j.resultado) {
     case 'autorizada':
       return ok && typeof j.chaveAcesso === 'string' && /^\d{50}$/.test(j.chaveAcesso) ? 'autorizada' : 'incerta';
     case 'rejeitada':
-      return ok && j.autorizada !== true && !j.chaveAcesso ? 'rejeitada' : 'incerta';
+      return ok && j.autorizada !== true && !j.chaveAcesso
+        && listaDeTextos(j.codigosSefin) && listaDeTextos(j.mensagensSefin) ? 'rejeitada' : 'incerta';
     default:
       return 'incerta';
   }
@@ -1690,7 +1727,8 @@ function textoDoResultado(classe, j, status) {
       "O botão Emitir fica travado. Depois de conferir, use 'Já conferi; liberar a emissão'.",
     // Motivo e códigos só entram quando é o nosso servidor falando (o motivo nomeia a Venda a conciliar).
     j?.resultado === 'incerta' ? j.erro : '',
-    j?.resultado === 'incerta' && j.codigosSefin?.length ? 'Códigos: ' + j.codigosSefin.join(', ') : '',
+    j?.resultado === 'incerta' && Array.isArray(j.codigosSefin) && j.codigosSefin.length
+      ? 'Códigos: ' + j.codigosSefin.join(', ') : '',
   ].filter(Boolean).join('\n\n');
 }
 

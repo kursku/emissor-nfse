@@ -429,12 +429,13 @@ test('Emitir nunca manda um segundo pedido enquanto o primeiro está em curso', 
   let aceitar = true;
   let enviar!: (e: object) => Promise<void>;
   new Function(
-    'localStorage', 'window', 'esperaDoReanuncio',
+    'localStorage', 'window', 'esperaDoReanuncio', 'navigator',
     'form', 'modoSimulacao', 'emissaoPermitida', 'alert', 'confirm', 'document', 'FormData', 'fetch', 'brl', 'painelToken', 'carregarResumo', 'carregarPayload',
     trecho('let emissaoEmCurso', '// --- Init ---').replace("await import('/painel-payload.mjs')", 'await carregarPayload()'),
   )(
     { getItem: () => null, setItem() {}, removeItem() {} },
     { addEventListener() {} },
+    {},
     {},
     { addEventListener: (_tipo: string, ouvinte: typeof enviar) => { enviar = ouvinte; } },
     false,

@@ -34,6 +34,24 @@ const guardado = (a: ReturnType<typeof armazem>) => {
   return texto === undefined ? null : JSON.parse(texto);
 };
 
+const NOME_DA_TRAVA = 'nfse-painel:emissao';
+
+/** navigator.locks de um navegador; duas páginas com o mesmo objeto são duas abas. */
+function travas() {
+  const emUso = new Set<string>();
+  const pedidos: Array<[string, unknown]> = [];
+  return {
+    emUso,
+    pedidos,
+    async request(nome: string, opcoes: unknown, fn: (trava: object | null) => unknown) {
+      pedidos.push([nome, opcoes]);
+      if (emUso.has(nome)) return fn(null);
+      emUso.add(nome);
+      try { return await fn({ name: nome }); } finally { emUso.delete(nome); }
+    },
+  };
+}
+
 /** `cfg: null` deixa /api/config pendente. `corpo` ausente imita corpo que não é JSON. */
 async function pagina({
   cfg = REAL as object | 'falha' | null | Promise<object | 'falha'>,
@@ -43,6 +61,7 @@ async function pagina({
   aoConfirmar = () => {},
   pendurar = false,
   escondida = false,
+  locks = travas() as Pick<ReturnType<typeof travas>, 'request'> | null,
 } = {}) {
   const nos: Record<string, any> = {};
   const vistos = {
@@ -75,7 +94,7 @@ async function pagina({
   let enviar!: (e: object) => Promise<void>;
   const { paginaAtual, reanunciar } = new Function(
     'document', 'fetch', 'console', 'form', 'alert', 'confirm', 'FormData', 'brl', 'carregarResumo', 'filtroStatus', 'carregarPayload',
-    'localStorage', 'window', 'AbortSignal',
+    'localStorage', 'window', 'AbortSignal', 'navigator',
     'let paginaAtual = 3;\n' +
       trecho('// --- Config ---', '// --- Contadores') +
       trecho('function escreverSeMudou', 'function mostrarAtencao') +
@@ -120,6 +139,7 @@ async function pagina({
     storage,
     { addEventListener: (tipo: string, ouvinte: (e: any) => void) => { eventos[tipo] = ouvinte; } },
     { timeout: (ms: number) => { vistos.prazo = ms; return sinal; } },
+    { locks: locks ?? undefined },
   ) as { paginaAtual: () => number; reanunciar: (id: string) => void };
   await passo();
   /** requestSubmit(), clique e Enter chegam todos como este evento. */
@@ -539,4 +559,131 @@ test('abrir Emissão manual pede o re-anúncio do resultado', () => {
     () => {},
   );
   assert.deepEqual(anunciados, ['resultado']);
+});
+
+test('rejeitada com lista inválida é incerta: não estoura e mantém a trava', async () => {
+  for (const extra of [
+    { codigosSefin: 'E0116' },
+    { codigosSefin: [116] },
+    { mensagensSefin: 'Inscrição inválida' },
+    { mensagensSefin: [{ texto: 'x' }] },
+    { codigosSefin: {} },
+  ]) {
+    const storage = armazem();
+    const p = await pagina({ storage, respostas: [{ status: 200, corpo: { resultado: 'rejeitada', ...extra } }] });
+    await p.submeter();
+    assert.equal(p.el('resultado').textContent, INCERTA, JSON.stringify(extra));
+    assert.deepEqual([p.travado(), guardado(storage)?.estado], [true, 'incerta'], JSON.stringify(extra));
+  }
+  const nulas = await pagina({
+    respostas: [{ status: 200, corpo: { resultado: 'rejeitada', codigosSefin: null, mensagensSefin: null } }],
+  });
+  await nulas.submeter();
+  assert.deepEqual([nulas.el('resultado').textContent.split('\n')[0], nulas.travado()], ['NÃO AUTORIZADA pela SEFIN', false]);
+});
+
+test('incerta do servidor com códigos que não são lista ainda mostra o aviso', async () => {
+  const p = await pagina({ respostas: [{ status: 502, corpo: { resultado: 'incerta', codigosSefin: 'E0116' } }] });
+  await p.submeter();
+  assert.deepEqual([p.el('resultado').textContent, p.travado()], [INCERTA, true]);
+});
+
+test('se escrever o resultado estoura, a trava fica e a tela diz incerta', async () => {
+  const storage = armazem();
+  const p = await pagina({ storage, respostas: [autorizada] });
+  let texto = '';
+  Object.defineProperty(p.el('resultado'), 'textContent', {
+    get: () => texto,
+    set: (novo: string) => {
+      if (novo.startsWith('NFS-e AUTORIZADA')) throw new Error('falha ao desenhar');
+      texto = novo;
+    },
+  });
+  await p.submeter();
+  assert.equal(texto, INCERTA);
+  assert.deepEqual([p.travado(), guardado(storage)?.estado], [true, 'incerta']);
+});
+
+test('pré-envio que se contradiz é incerta; recusa limpa continua pré-envio', async () => {
+  for (const extra of [{ autorizada: true }, { chaveAcesso: CHAVE }]) {
+    const p = await pagina({ respostas: [{ status: 403, corpo: { erro: 'Token de sessao invalido', ...extra } }] });
+    await p.submeter();
+    assert.deepEqual([p.el('resultado').textContent, p.travado()], [INCERTA, true], JSON.stringify(extra));
+  }
+  const limpa = await pagina({ respostas: [{ status: 403, corpo: { erro: 'Token de sessao invalido' } }] });
+  await limpa.submeter();
+  assert.match(limpa.el('resultado').textContent, /^Emissão não realizada: Token de sessao invalido/);
+  assert.equal(limpa.travado(), false);
+});
+
+test('trava do navegador concedida: um pedido só, e ela é segurada enquanto ele está no ar', async () => {
+  const locks = travas();
+  const p = await pagina({ locks, respostas: [autorizada], aoPedir: () => { assert.ok(locks.emUso.has(NOME_DA_TRAVA)); } });
+  await p.submeter();
+  assert.equal(p.vistos.posts, 1);
+  assert.deepEqual(locks.pedidos, [[NOME_DA_TRAVA, { ifAvailable: true }]]);
+  assert.equal(locks.emUso.size, 0);
+  assert.equal(p.el('resultado').textContent, 'NFS-e AUTORIZADA\n\nChave de acesso: ' + CHAVE);
+
+  const noAr = travas();
+  const pendurada = await pagina({ locks: noAr, pendurar: true });
+  void pendurada.submeter();
+  await passo();
+  assert.deepEqual([pendurada.vistos.posts, noAr.emUso.has(NOME_DA_TRAVA)], [1, true]);
+});
+
+test('trava do navegador ocupada: nenhum pedido e o formulário trava', async () => {
+  const locks = travas();
+  locks.emUso.add(NOME_DA_TRAVA);
+  const storage = armazem();
+  const p = await pagina({ locks, storage });
+  await p.submeter();
+  assert.deepEqual([p.vistos.posts, p.travado(), guardado(storage)], [0, true, null]);
+  assert.equal(p.el('resultado').textContent, 'Outra aba está emitindo. Confira em Vendas antes de emitir de novo.');
+});
+
+test('duas abas que passam juntas pela confirmação mandam um pedido só', async () => {
+  const locks = travas();
+  // Cada aba com o seu armazém: nenhuma vê ainda o que a outra gravou.
+  const um = await pagina({ locks, pendurar: true });
+  const dois = await pagina({ locks });
+  const primeiro = um.submeter();
+  const segundo = dois.submeter();
+  void primeiro;
+  await segundo;
+  assert.deepEqual([um.vistos.posts, dois.vistos.posts, dois.travado()], [1, 0, true]);
+  assert.match(dois.el('resultado').textContent, /^Outra aba está emitindo\./);
+});
+
+test('sem navigator.locks emite como antes e avisa que falta a proteção entre abas', async () => {
+  const aviso = '\n\nEste navegador não protege contra duas abas: não emita em outra ao mesmo tempo.';
+  let noPedido = '';
+  const p: Awaited<ReturnType<typeof pagina>> = await pagina({
+    locks: null, respostas: [autorizada], aoPedir: () => { noPedido = p.el('resultado').textContent; },
+  });
+  await p.submeter();
+  assert.equal(p.vistos.posts, 1);
+  assert.equal(noPedido, 'Enviando para a SEFIN Nacional...' + aviso);
+  assert.equal(p.el('resultado').textContent, 'NFS-e AUTORIZADA\n\nChave de acesso: ' + CHAVE + aviso);
+});
+
+test('pedido de trava que falha não envia nada', async () => {
+  const storage = armazem();
+  const p = await pagina({ storage, locks: { request: async () => { throw new Error('SecurityError'); } } });
+  await p.submeter();
+  assert.deepEqual([p.vistos.posts, p.travado(), guardado(storage)], [0, false, null]);
+  assert.equal(p.el('resultado').textContent, 'A proteção entre abas falhou; nada foi enviado. Recarregue a página.');
+});
+
+test('trava ocupada com a pendente já gravada: mostra os dados dela, e a chave apagada solta a aba', async () => {
+  const locks = travas();
+  locks.emUso.add(NOME_DA_TRAVA);
+  const storage = armazem();
+  const p = await pagina({ locks, storage, aoConfirmar: () => { storage.dados.set(CHAVE_PENDENTE, PENDENTE); } });
+  await p.submeter();
+  assert.deepEqual([p.vistos.posts, p.travado(), p.el('resultado').textContent], [0, true, TEXTO_PENDENTE]);
+  storage.dados.delete(CHAVE_PENDENTE);
+  p.eventos['storage']!({ key: CHAVE_PENDENTE });
+  assert.equal(p.travado(), false);
+  assert.match(p.el('resultado').textContent, /pode já existir uma Nota/);
 });

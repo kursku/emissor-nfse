@@ -272,9 +272,9 @@ function textoSemAvisos(valor: unknown): string {
   }
 }
 
-// cStat numérico diferente de 100 e de 0, em qualquer nível, é a SEFIN recusando.
+// cStat numérico diferente de 100 e de 0, em qualquer nível, é a SEFIN recusando. Só o valor inteiro conta.
 function temCStatDeRejeicao(texto: string): boolean {
-  return Array.from(texto.matchAll(/"cstat"\s*:\s*"?\s*(\d+)/gi), (achado) => Number(achado[1]))
+  return Array.from(texto.matchAll(/"cstat"\s*:\s*(?:"\s*(\d+)\s*"|(\d+)(?=[,}\]]))/gi), (achado) => Number(achado[1] ?? achado[2]))
     .some((cStat) => cStat !== 100 && cStat !== 0);
 }
 
