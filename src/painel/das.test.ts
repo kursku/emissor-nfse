@@ -386,7 +386,7 @@ test('o cartão mantém a condição da estimativa escrita', () => {
   assert.match(html, /Conferência do DAS \(estimativa\)/);
   assert.match(html, /guia deste mês[^<]*regime de competência[^<]*regime de caixa/);
   // O DOM falso dos outros testes não vê a marcação nem a chamada que fica fora do recorte.
-  assert.match(html, /mes\.notas\.filter\(n => n\.valor == null && !n\.homologacao\)\.length, mes\.orfas, foraDoTotal,\s*mes\.orfasIndisponiveis, mes\.xmlsNaoLidos\)/);
+  assert.match(html, /mes\.notas\.filter\(n => n\.valor == null && !n\.homologacao\)\.length, mes\.orfas, mes\.foraDoTotal,\s*mes\.orfasIndisponiveis, mes\.xmlsNaoLidos\)/);
   assert.match(html, /<p class="das-resultado" id="das-resultado">/);
   assert.match(html, /id="das-anuncio" role="status" aria-live="polite"/);
   assert.match(html, /<p class="das-lida" id="das-lida"><\/p>/);

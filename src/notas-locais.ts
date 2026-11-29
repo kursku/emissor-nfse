@@ -573,7 +573,8 @@ export async function notasDaCompetencia(
     item.temPdf = chaveAcessoValida(item.chave) && await temPdfEmCache(outputDir, item.chave, lidas.raizReal);
   }
   // Só as Notas entram em fechar(): órfã nunca é somada.
-  return { competencia, notas, orfas, ...fechar(notas), ...lidas.falhas };
+  // foraDoTotal sai da mesma leitura que o total: é a ressalva dele.
+  return { competencia, notas, orfas, ...fechar(notas), foraDoTotal: lidas.foraDoTotal, ...lidas.falhas };
 }
 
 /** Recusa de entrega de um arquivo da Nota; a mensagem vai para a tela. */

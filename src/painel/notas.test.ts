@@ -163,7 +163,7 @@ test("Notas da competência: XML vence a Venda, entidades decodificadas e docume
       total: 3050.3,
       quantidade: 3,
       orfas: [],
-      xmlsNaoLidos: 0,
+      foraDoTotal: 0, xmlsNaoLidos: 0,
       notas: [
         {
           nNFSe: null,
@@ -750,7 +750,7 @@ test("competência fora do formato AAAA-MM responde 400", async () => {
       total: 0,
       quantidade: 0,
       orfas: [],
-      xmlsNaoLidos: 0,
+      foraDoTotal: 0, xmlsNaoLidos: 0,
     });
   });
 });
@@ -967,6 +967,7 @@ test("Nota sem nenhuma data válida conta em foraDoTotal, com ou sem XML recusad
     async ({ base }) => {
       await comAvisos(async () => {
         assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, { competencias: [], foraDoTotal: 2, xmlsNaoLidos: 0 });
+        assert.equal((await json(`${base}/api/notas?competencia=2026-08`)).body.foraDoTotal, 2);
       });
     },
     async (dbPath, outputDir) => {
@@ -1092,6 +1093,8 @@ function no(texto = "", classe = ""): any {
     filhos: [] as any[],
     hidden: false,
     disabled: false,
+    focado: false,
+    focus() { this.focado = true; },
     append(...novos: any[]) { this.filhos.push(...novos); },
     replaceChildren(...novos: any[]) { this.filhos = novos; },
     todos(): any[] { return this.filhos.flatMap((f: any) => (typeof f === "string" ? [] : [f, ...f.todos()])); },
@@ -1137,10 +1140,10 @@ async function fechamentoNaTela(resumo: object, mes: object) {
     (...args: unknown[]) => { paraODas.push(args); },
   );
   await carregar();
-  return { el, avisos, baixados, paraODas };
+  return { el, avisos, baixados, paraODas, carregar };
 }
 
-const MES_VAZIO = { notas: [], orfas: [], total: 0, quantidade: 0, xmlsNaoLidos: 0 };
+const MES_VAZIO = { notas: [], orfas: [], total: 0, quantidade: 0, foraDoTotal: 0, xmlsNaoLidos: 0 };
 const ORFA_NA_TELA = {
   chave: CHAVE_ORFA, ndps: 7, nNFSe: "200", tomador: "Tomador", valor: 5, homologacao: false, temXml: true, temPdf: false,
 };
@@ -1169,7 +1172,8 @@ test("mês só de órfãs mostra o alerta, e o botão do item baixa a chave dele
 test("sem órfã e sem aviso não há alerta; fora do total e busca falha aparecem", async () => {
   assert.equal((await fechamentoNaTela(resumoDe(), MES_VAZIO)).el("fech-alerta").hidden, true);
 
-  const comFora = await fechamentoNaTela(resumoDe(1), MES_VAZIO);
+  // O número vem da mesma leitura que o total, não do resumo.
+  const comFora = await fechamentoNaTela(resumoDe(9), { ...MES_VAZIO, foraDoTotal: 1 });
   assert.equal(comFora.el("fech-alerta").hidden, false);
   assert.equal(comFora.el("fech-orfas").hidden, true);
   assert.equal(comFora.el("fech-alerta-texto").textContent, "Atenção: 1 Nota fora do total: sem data válida.");
@@ -1196,21 +1200,52 @@ test("sem órfã e sem aviso não há alerta; fora do total e busca falha aparec
 });
 
 test("rodapé aparece em mês só de órfãs, e o DAS recebe as órfãs e o fora do total", async () => {
-  const comOrfa = await fechamentoNaTela(resumoDe(3), { ...MES_VAZIO, orfas: [ORFA_NA_TELA] });
+  const comOrfa = await fechamentoNaTela(resumoDe(9), { ...MES_VAZIO, orfas: [ORFA_NA_TELA], foraDoTotal: 3 });
   assert.equal(comOrfa.el("fech-rodape").hidden, false);
   assert.deepEqual(comOrfa.paraODas, [[0, false, false, 0, [ORFA_NA_TELA], 3, undefined, 0]]);
 
   assert.equal((await fechamentoNaTela(resumoDe(), MES_VAZIO)).el("fech-rodape").hidden, true);
 });
 
-test("a tela mostra no máximo 50 órfãs e diz quantas ficaram de fora", async () => {
+test("as órfãs além das 50 primeiras aparecem em levas pelo botão, com os mesmos downloads", async () => {
+  const orfas = Array.from({ length: 120 }, (_, i) => ({ ...ORFA_NA_TELA, chave: String(i + 1).padStart(50, "0") }));
+  const tela = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas });
+  const itens = () => tela.el("fech-orfas-lista").filhos;
+  const mais = tela.el("fech-orfas-mais");
+  const focados = () => itens().flatMap((item: any, i: number) => (item.focado ? [i] : []));
+
+  // O DOM falso cria qualquer id: o botão precisa existir na marcação.
+  assert.match(readFileSync(new URL("./painel.html", import.meta.url), "utf8"), /<button type="button" id="fech-orfas-mais" hidden><\/button>/);
+
+  assert.equal(tela.el("fech-orfas-titulo").textContent, "120 Notas autorizadas fora do banco, não somadas");
+  assert.deepEqual([itens().length, mais.hidden, mais.textContent], [50, false, "Mostrar mais 50"]);
+  assert.deepEqual(focados(), []);
+
+  mais.onclick();
+  assert.deepEqual([itens().length, mais.hidden, mais.textContent], [100, false, "Mostrar mais 20"]);
+  assert.deepEqual(focados(), [50]);
+  assert.equal(itens()[50].tabIndex, -1);
+
+  mais.onclick();
+  assert.deepEqual([itens().length, mais.hidden], [120, true]);
+  assert.deepEqual(focados(), [50, 100]);
+  itens()[119].todos().find((n: any) => n.textContent === "Baixar PDF").clicar();
+  const [[alvo, tipo]] = tela.baixados;
+  assert.deepEqual([tipo, alvo.dataset.chave], ["pdf", "00000000000000000000000000000000000000000000000120"]);
+
+  // Trocar de mês recarrega: volta às 50 primeiras.
+  await tela.carregar();
+  assert.deepEqual([itens().length, mais.hidden, mais.textContent], [50, false, "Mostrar mais 50"]);
+});
+
+test("com 52 órfãs o botão oferece as 2 que faltam; até 50 não há botão", async () => {
   const orfas = Array.from({ length: 52 }, () => ORFA_NA_TELA);
   const tela = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas });
+  assert.equal(tela.el("fech-orfas-lista").filhos.length, 50);
+  assert.equal(tela.el("fech-orfas-mais").textContent, "Mostrar mais 2");
 
-  const itens = tela.el("fech-orfas-lista").filhos;
-  assert.equal(itens.length, 51);
-  assert.equal(itens.at(-1).textContent, "+2 outras");
-  assert.equal(tela.el("fech-orfas-titulo").textContent, "52 Notas autorizadas fora do banco, não somadas");
+  const justas = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas: orfas.slice(0, 50) });
+  assert.equal(justas.el("fech-orfas-mais").hidden, true);
 });
 
 test("arquivo no lugar da pasta autorizacao é dito na resposta, não vira lista vazia calada", async () => {

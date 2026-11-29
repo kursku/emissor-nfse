@@ -49,7 +49,7 @@ E um aviso de ambiente e simulação, fixo e igual em todas as seções.
 Rotas novas, todas só leitura:
 
 - `GET /api/notas/competencias`: devolve `{competencias: [{competencia, total, quantidade, estimada, orfas}], foraDoTotal, xmlsNaoLidos, orfasIndisponiveis?}`, com a competência mais recente primeiro. `orfas` é a contagem de Notas órfãs do mês; um mês só de órfãs aparece com total e quantidade zero. `foraDoTotal` conta as Notas do banco sem nenhuma data válida, que não entram em mês algum.
-- `GET /api/notas?competencia=AAAA-MM`: devolve `{competencia, notas: [...], total, quantidade, orfas: [...], xmlsNaoLidos, orfasIndisponiveis?}`.
+- `GET /api/notas?competencia=AAAA-MM`: devolve `{competencia, notas: [...], total, quantidade, orfas: [...], foraDoTotal, xmlsNaoLidos, orfasIndisponiveis?}`. `foraDoTotal` sai da mesma leitura que `total` e é o que a página mostra quando há mês.
   - Cada órfã: `{chave, ndps, nNFSe, tomador, valor, homologacao, temXml, temPdf}`. Órfã nunca é somada.
   - `xmlsNaoLidos`: XMLs sem registro em `autorizacao/` que não puderam ser usados (ilegível, nome ou chave divergente, sem competência, link ou fora da pasta de saída). Vale para a pasta toda, não para o mês.
   - `orfasIndisponiveis`: só aparece quando a busca não rodou (`autorizacao/` ausente, que é link, que não é pasta ou que não pôde ser listada), com o motivo.
@@ -73,7 +73,7 @@ O banco é aberto como já é hoje no painel. Nenhuma rota nova escreve nada.
 - Fechamento:
   - cabeçalho da competência com ‹ ›, o seletor, o total em destaque e a quantidade;
   - o cartão de conferência do DAS;
-  - o alerta de órfãs;
+  - o alerta de órfãs, em levas de 50 com o botão "Mostrar mais N";
   - a tabela livro-razão com as linhas que expandem.
 - Vendas: a faixa de status, mais o conteúdo atual da aba Acompanhamento.
 - Emissão manual: o conteúdo atual, sem mudança.

@@ -68,6 +68,7 @@
   #fech-orfas ul { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
   #fech-orfas li { margin-top: .6rem; padding-top: .6rem; border-top: 1px solid #ffc107; }
   #fech-orfas li [role="status"]:not(:empty) { margin-top: .5rem; }
+  #fech-orfas-mais { margin-top: .6rem; }
   .detalhe-nota button, .detalhe-nota a, #fech-orfas button, #fech-orfas a { padding: .2rem .6rem; border: 1px solid #c6cad2; border-radius: 4px; background: #fff; font: inherit; color: #1a1a2e; text-decoration: none; cursor: pointer; }
   .detalhe-nota button:disabled { color: #767676; background: #f1f5f9; cursor: default; }
   .detalhe-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
@@ -183,6 +184,7 @@
       <div id="fech-orfas">
         <p id="fech-orfas-titulo" role="status"></p>
         <ul id="fech-orfas-lista"></ul>
+        <button type="button" id="fech-orfas-mais" hidden></button>
       </div>
     </div>
     <section class="das" aria-labelledby="das-titulo">
@@ -624,15 +626,33 @@ function arquivosDaNota(alvo, nota) {
   return [acoes, avisoDaLinha('status-pdf'), avisoDaLinha('status-xml')];
 }
 
-// A lista inteira continua na API; a tela não precisa de centenas de itens.
+// Em levas: centenas de itens de uma vez não ajudam, mas todos precisam ser alcançáveis.
 const ORFAS_NA_TELA = 50;
 
-function itensDasOrfas(orfas) {
-  // Produção primeiro: é a que suspende o veredito do DAS e não pode ficar atrás do corte.
-  const itens = [...orfas].sort((a, b) => a.homologacao - b.homologacao).slice(0, ORFAS_NA_TELA).map(itemDaOrfa);
-  const resto = orfas.length - itens.length;
-  if (resto > 0) itens.push(elemento('li', '+' + resto + (resto === 1 ? ' outra' : ' outras')));
-  return itens;
+// Cada chamada recomeça da primeira leva: trocar de mês volta às 50.
+function mostrarOrfas(orfas) {
+  // Produção primeiro: é a que suspende o veredito do DAS e não pode ficar para uma leva depois.
+  const ordenadas = [...orfas].sort((a, b) => a.homologacao - b.homologacao);
+  const lista = document.getElementById('fech-orfas-lista');
+  const mais = document.getElementById('fech-orfas-mais');
+  let mostradas = 0;
+  const proximaLeva = () => {
+    const itens = ordenadas.slice(mostradas, mostradas + ORFAS_NA_TELA).map(itemDaOrfa);
+    mostradas += itens.length;
+    lista.append(...itens);
+    const seguinte = Math.min(ordenadas.length - mostradas, ORFAS_NA_TELA);
+    mais.hidden = !seguinte;
+    mais.textContent = 'Mostrar mais ' + seguinte;
+    return itens;
+  };
+  lista.replaceChildren();
+  proximaLeva();
+  mais.onclick = () => {
+    const [primeira] = proximaLeva();
+    // Sem isto o foco ficaria no botão, que desce ou some.
+    primeira.tabIndex = -1;
+    primeira.focus();
+  };
 }
 
 function itemDaOrfa(orfa) {
@@ -695,7 +715,7 @@ const tituloDasOrfas = n => contarNotas(n) + (n === 1 ? ' autorizada' : ' autori
   ' fora do banco, não ' + (n === 1 ? 'somada' : 'somadas');
 const textoForaDoTotal = n => contarNotas(n) + ' fora do total: sem data válida';
 
-// foraDoTotal é do banco inteiro: Nota sem data não tem mês.
+// foraDoTotal é do banco inteiro (Nota sem data não tem mês), da mesma leitura que o total.
 function alertaDoTotal(notas, foraDoTotal, orfasIndisponiveis, xmlsNaoLidos) {
   const estimadas = notas.filter(n => n.competenciaEstimada).length;
   const semValor = notas.filter(n => n.valor == null).length;
@@ -748,17 +768,17 @@ async function carregarFechamento() {
     const semLinhas = mes.notas.length === 0;
     // O aviso sai da mesma resposta que o total: outra leitura dos XMLs pode divergir.
     mostrarDas(mes.total, !semLinhas, mes.notas.some(n => n.competenciaEstimada),
-      mes.notas.filter(n => n.valor == null && !n.homologacao).length, mes.orfas, foraDoTotal,
+      mes.notas.filter(n => n.valor == null && !n.homologacao).length, mes.orfas, mes.foraDoTotal,
       mes.orfasIndisponiveis, mes.xmlsNaoLidos);
     document.getElementById('fech-resumo').hidden = semLinhas;
     document.getElementById('fech-livro').hidden = semLinhas;
     // O alerta é montado antes da saída do mês sem linhas: as órfãs aparecem mesmo assim.
-    const texto = alertaDoTotal(mes.notas, foraDoTotal, mes.orfasIndisponiveis, mes.xmlsNaoLidos);
+    const texto = alertaDoTotal(mes.notas, mes.foraDoTotal, mes.orfasIndisponiveis, mes.xmlsNaoLidos);
     document.getElementById('fech-alerta-texto').textContent = texto;
     const temOrfas = mes.orfas.length > 0;
     document.getElementById('fech-orfas').hidden = !temOrfas;
     document.getElementById('fech-orfas-titulo').textContent = temOrfas ? tituloDasOrfas(mes.orfas.length) : '';
-    document.getElementById('fech-orfas-lista').replaceChildren(...itensDasOrfas(mes.orfas));
+    mostrarOrfas(mes.orfas);
     // O rodapé diz o que o total cobre: com órfã, vale mesmo sem nenhuma linha.
     document.getElementById('fech-rodape').hidden = semLinhas && !temOrfas;
     document.getElementById('fech-alerta').hidden = !texto && !temOrfas;
