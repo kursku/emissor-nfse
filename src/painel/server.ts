@@ -388,7 +388,7 @@ export function createPainelApp(deps: PainelDependencies = {}) {
     await responderNotas(res, () => notasDaCompetencia(dbPath, pastaDasNotas(), competencia));
   });
 
-  // O navegador do .env é lido como o NFSE_OUTPUT_DIR: sem config.ts e sem carregar o arquivo no processo.
+  // NFSE_DANFSE_BROWSER vem do shell ou do .env, do mesmo jeito que NFSE_OUTPUT_DIR: sem config.ts e sem carregar o .env no processo.
   const gerarPdf: GerarPdf = deps.gerarDanfsePdf ?? (async (xml) => gerarDanfsePdf(xml, {
     browser: lerVariavel('NFSE_DANFSE_BROWSER', process.env, deps.envPath ?? join(ROOT, '.env'))?.trim() || undefined,
   }));

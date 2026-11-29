@@ -432,6 +432,7 @@ async function lerOuGerarPdf(outputDir: string, chave: string, gerar: GerarPdf, 
  * PDF pela metade nunca fica com o nome que vale como cache.
  */
 export async function gravarPdfEmCache(outputDir: string, chave: string, pdf: Buffer): Promise<void> {
+  exigirChave(chave);
   const temporario = join(outputDir, `.danfse-${chave}.${randomBytes(6).toString('hex')}.tmp`);
   try {
     await writeFile(temporario, pdf, { flag: 'wx' });

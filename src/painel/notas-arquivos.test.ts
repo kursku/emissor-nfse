@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { DanfseBrowserUnavailableError } from "../danfse.js";
-import { PRAZO_GERACAO_PDF_MS } from "../notas-locais.js";
+import { PRAZO_GERACAO_PDF_MS, gravarPdfEmCache } from "../notas-locais.js";
 import { initDb, registrarNota, upsertVenda } from "../store.js";
 import { createPainelApp } from "./server.js";
 
@@ -767,4 +767,14 @@ test("a linha da Nota abre por um botão com aria-expanded e a cópia é anuncia
   assert.match(html, /setAttribute\('aria-controls'/);
   assert.match(html, /setAttribute\('role', 'status'\)/);
   assert.match(html, /navigator\.clipboard\.writeText/);
+});
+
+test("gravarPdfEmCache recusa chave que não tem 50 dígitos e não escreve nada", async () => {
+  const outputDir = await mkdtemp(join(tmpdir(), "nfse-cache-chave-"));
+  try {
+    await assert.rejects(gravarPdfEmCache(outputDir, "../../fora", Buffer.from("%PDF %%EOF")), /chave de acesso inválida/);
+    assert.deepEqual(readdirSync(outputDir), []);
+  } finally {
+    await rm(outputDir, { recursive: true, force: true });
+  }
 });
