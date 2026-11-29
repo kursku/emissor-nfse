@@ -46,6 +46,9 @@ test('alíquota vazia ou zero e total zero dão resultado neutro', () => {
 test('só a guia vazia fica sem veredito; guia de R$ 0,00 diverge', () => {
   assert.deepEqual(conferirDas(1000, 5.47, null), { esperado: 54.7, diferenca: null, confere: null });
   assert.deepEqual(conferirDas(1000, 5.47, 0), { esperado: 54.7, diferenca: -54.7, confere: false });
+  // Esperado dentro da tolerância não absolve guia zerada.
+  assert.deepEqual(conferirDas(1, 5, 0), { esperado: 0.05, diferenca: -0.05, confere: false });
+  assert.deepEqual(conferirDas(1, 5, 0.01), { esperado: 0.05, diferenca: -0.04, confere: true });
 });
 
 test('entrada não finita ou negativa dá resultado neutro, sem lançar', () => {

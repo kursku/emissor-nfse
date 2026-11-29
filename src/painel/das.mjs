@@ -23,7 +23,9 @@ export function conferirDas(total, aliquotaPct, valorGuia) {
   const esperado = Number((BigInt(totalCentavos) * BigInt(taxa) + 50_000_000n) / 100_000_000n);
   if (guia === null) return { esperado: esperado / 100, diferenca: null, confere: null };
   const diferenca = guia - esperado;
-  return { esperado: esperado / 100, diferenca: diferenca / 100, confere: Math.abs(diferenca) <= TOLERANCIA_CENTAVOS };
+  // Guia zerada com DAS esperado é divergência, mesmo dentro da tolerância de arredondamento.
+  const confere = guia === 0 && esperado > 0 ? false : Math.abs(diferenca) <= TOLERANCIA_CENTAVOS;
+  return { esperado: esperado / 100, diferenca: diferenca / 100, confere };
 }
 
 // pt-BR: vírgula decimal e ponto de milhar opcional. Sem vírgula, "5.47" é decimal e "1.234" é milhar.
