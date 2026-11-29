@@ -1095,7 +1095,7 @@ function no(texto = "", classe = ""): any {
     disabled: false,
     focado: false,
     focus() { this.focado = true; },
-    contains(outro: any) { return outro === this || this.filhos.includes(outro); },
+    contains(outro: any) { return outro === this || this.todos().includes(outro); },
     append(...novos: any[]) { this.filhos.push(...novos); },
     replaceChildren(...novos: any[]) { this.filhos = novos; },
     todos(): any[] { return this.filhos.flatMap((f: any) => (typeof f === "string" ? [] : [f, ...f.todos()])); },
@@ -1629,6 +1629,17 @@ test("troca de mês: foco que sumiria ou ficaria desabilitado vai para o seletor
   const linha = no();
   const naLinha = await fechamentoNaTela(resumoDe(), MES_VAZIO, { "fech-conteudo": Object.assign(no(), { filhos: [linha] }) }, linha);
   assert.equal(naLinha.el("fech-competencia").focado, true);
+
+  // Como na página: o botão fica vários níveis abaixo de fech-conteudo.
+  const fundo = no();
+  const conteudo = no();
+  let pai = conteudo;
+  for (const filho of [no(), no(), no(), fundo]) {
+    pai.append(filho);
+    pai = filho;
+  }
+  const noFundo = await fechamentoNaTela(resumoDe(), MES_VAZIO, { "fech-conteudo": conteudo }, fundo);
+  assert.equal(noFundo.el("fech-competencia").focado, true);
 
   // Botão anterior no mês mais antigo (vizinhas falso não devolve vizinho).
   for (const id of ["fech-anterior", "fech-proxima"]) {

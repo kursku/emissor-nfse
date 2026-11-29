@@ -383,7 +383,7 @@ test('Importar e Simular em curso ficam focáveis e recusam o segundo acionament
     let semRede = false;
     const rodar = new Function(
       'document', 'fetch', 'alert', 'carregarResumo', 'carregarVendas',
-      "let paginaAtual = 1; const painelToken = '';\n" + trecho('// --- Importar', '// --- Retry') + 'return ' + acao + ';',
+      "let paginaAtual = 1; const painelToken = ''; const esperaDoReanuncio = {};\n" + trecho('// --- Importar', '// --- Retry') + 'return ' + acao + ';',
     )(
       { getElementById: el },
       () => (semRede ? Promise.reject(new Error('rede')) : new Promise((ok) => respostas.push(() => ok({ json: async () => ({ ok: true }) })))),
@@ -638,4 +638,62 @@ test('o aviso do Fechamento aparece antes de receber o texto', (t) => {
   avisar('');
   t.mock.timers.tick(100);
   assert.deepEqual([aviso.hidden, aviso.textContent], [true, '']);
+});
+
+test('re-anúncio pendente não sobrescreve o resultado de uma execução nova', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [acao, id] of [['doImportar', 'res-importar'], ['doSimular', 'res-simular']] as const) {
+    const nos: Record<string, any> = { 'btn-importar': botaoFalso(), 'btn-simular': botaoFalso() };
+    const el = (alvo: string) => (nos[alvo] ??= {
+      value: 'x.xlsx', textContent: '', className: '', dataset: {}, closest: () => ({ hidden: false }),
+    });
+    Object.assign(el(id), { textContent: 'Resultado antigo.', dataset: { escondido: '1' } });
+    const { reanunciarVendas, executar } = new Function(
+      'document', 'fetch', 'alert', 'carregarResumo', 'carregarVendas',
+      "let paginaAtual = 1; const painelToken = '';\n" + trecho('function escreverSeMudou', 'function mostrarAtencao') +
+        trecho('// --- Importar', '// --- Retry') + 'return { reanunciarVendas, executar: ' + acao + ' };',
+    )(
+      { getElementById: el },
+      async () => ({ json: async () => ({ ok: true, resumo: 'Resultado novo.' }) }),
+      () => {}, () => {}, () => {},
+    );
+
+    reanunciarVendas();
+    await executar();
+    t.mock.timers.tick(100);
+    assert.equal(el(id).textContent, 'Resultado novo.', acao);
+  }
+});
+
+test('com o pedido ainda no ar, só o re-anúncio da própria ação é cancelado', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [acao, id, outro] of [
+    ['doImportar', 'res-importar', 'res-simular'],
+    ['doSimular', 'res-simular', 'res-importar'],
+  ] as const) {
+    const nos: Record<string, any> = { 'btn-importar': botaoFalso(), 'btn-simular': botaoFalso() };
+    const el = (alvo: string) => (nos[alvo] ??= {
+      value: 'x.xlsx', textContent: '', className: '', dataset: {}, closest: () => ({ hidden: false }),
+    });
+    for (const saida of [id, outro]) Object.assign(el(saida), { textContent: 'Resultado antigo.', dataset: { escondido: '1' } });
+    let responder!: () => void;
+    const { reanunciarVendas, executar } = new Function(
+      'document', 'fetch', 'alert', 'carregarResumo', 'carregarVendas',
+      "let paginaAtual = 1; const painelToken = '';\n" + trecho('function escreverSeMudou', 'function mostrarAtencao') +
+        trecho('// --- Importar', '// --- Retry') + 'return { reanunciarVendas, executar: ' + acao + ' };',
+    )(
+      { getElementById: el },
+      () => new Promise((ok) => { responder = () => ok({ json: async () => ({ ok: false, erro: 'Erro novo.' }) }); }),
+      () => {}, () => {}, () => {},
+    );
+
+    reanunciarVendas();
+    const pedido = executar();
+    t.mock.timers.tick(100);
+    assert.equal(el(id).textContent, '', acao);
+    assert.equal(el(outro).textContent, 'Resultado antigo.', acao);
+    responder();
+    await pedido;
+    assert.equal(el(id).textContent, 'Erro novo.', acao);
+  }
 });

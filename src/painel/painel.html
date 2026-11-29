@@ -1089,6 +1089,8 @@ function escreverSeMudou(id, texto) {
   if (alvo.textContent !== texto) alvo.textContent = texto;
 }
 
+// Um timer por resultado: uma execução nova cancela o texto antigo que ainda ia voltar.
+const esperaDoReanuncio = {};
 // Escrita com a seção escondida não é anunciada: refaz quando ela aparece.
 function reanunciarVendas() {
   // A leitura do resumo que vem em seguida escreve a falha de novo, se ela continuar.
@@ -1099,7 +1101,7 @@ function reanunciarVendas() {
     delete saida.dataset.escondido;
     const texto = saida.textContent;
     saida.textContent = '';
-    setTimeout(() => { saida.textContent = texto; }, 100);
+    esperaDoReanuncio[id] = setTimeout(() => { saida.textContent = texto; }, 100);
   }
 }
 
@@ -1303,6 +1305,7 @@ async function doImportar() {
   // aria-disabled mantém o foco no botão; a trava contra o segundo acionamento é esta linha.
   if (btn.getAttribute('aria-disabled') === 'true') return;
   btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Importando...';
+  clearTimeout(esperaDoReanuncio['res-importar']);
   out.textContent = ''; out.className = 'acao-resultado';
 
   try {
@@ -1338,6 +1341,7 @@ async function doSimular() {
   // aria-disabled mantém o foco no botão; a trava contra o segundo acionamento é esta linha.
   if (btn.getAttribute('aria-disabled') === 'true') return;
   btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Simulando...';
+  clearTimeout(esperaDoReanuncio['res-simular']);
   out.textContent = ''; out.className = 'acao-resultado';
 
   try {
