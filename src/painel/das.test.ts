@@ -95,7 +95,13 @@ test('entrada inválida volta sem valor e com o motivo', () => {
   for (const texto of ['0,005', '0.005', '1234,567', '1234.567', '1.234,567']) {
     assert.deepEqual(lerValorGuia(texto), ruim('Use no máximo 2 casas decimais.'), texto);
   }
-  assert.deepEqual(lerValorGuia('9999999999999999'), ruim('Valor grande demais.'));
+  const alto = 'O valor não pode passar de R$ 1.000.000.000,00.';
+  assert.deepEqual(lerValorGuia('1.000.000.000,00'), { valor: 1000000000, motivo: '' });
+  for (const texto of ['1.000.000.000,01', '80.000.000.000.000,01', '9999999999999999']) {
+    assert.deepEqual(lerValorGuia(texto), ruim(alto), texto);
+  }
+  assert.deepEqual(lerValorGuia('R$'), ruim('Digite um número, como 1.234,56.'));
+  assert.deepEqual(lerAliquota('  %  '), ruim('Digite um número, como 5,47.'));
   assert.deepEqual(lerAliquota('cinco'), ruim('Digite um número, como 5,47.'));
   assert.deepEqual(lerAliquota('-1'), ruim('A alíquota não pode ser negativa.'));
   assert.deepEqual(lerAliquota('100,01'), ruim('A alíquota não pode passar de 100%.'));
@@ -106,7 +112,7 @@ test('entrada inválida volta sem valor e com o motivo', () => {
 });
 
 // Recorta o bloco do cartão de painel.html e roda com um DOM falso.
-function cartao(storage: object) {
+function cartao(storage: object, { semModulo = false } = {}) {
   const html = readFileSync(new URL('./painel.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const inicio = html.indexOf('// --- Conferência do DAS');
   const fim = html.indexOf("dasAliquota.addEventListener('input'");
@@ -116,14 +122,118 @@ function cartao(storage: object) {
     (elementos[id] ??= { id, value: '', textContent: '', hidden: false, dataset: {}, setAttribute() {} });
   const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
   const funcoes = new Function('document', 'localStorage', 'brl', 'modulo', 'console',
-    html.slice(inicio, fim) + 'das = modulo; return { abrirDas, mostrarDas, atualizarDas, salvarAliquota, digitouAliquota, guardarAliquotaDigitada };',
-  )({ getElementById: el }, storage, brl, { conferirDas, lerAliquota, lerValorGuia }, { warn() {} });
-  return { ...funcoes, el };
+    html.slice(inicio, fim) + 'return { abrirDas, mostrarDas, atualizarDas, digitouAliquota, guardarAliquotaDigitada, ligarDas };',
+  )({ getElementById: el }, storage, brl, null, { warn() {} });
+  const ligarModulo = () => funcoes.ligarDas({ conferirDas, lerAliquota, lerValorGuia });
+  if (!semModulo) ligarModulo();
+  return { ...funcoes, ligarModulo, el };
 }
+
+// Storage em memória que registra cada escrita e remoção.
+function memoria(inicial: [string, string][] = []) {
+  const dados = new Map(inicial);
+  const mudancas: string[] = [];
+  return {
+    dados,
+    mudancas,
+    storage: {
+      getItem: (k: string) => dados.get(k) ?? null,
+      setItem: (k: string, v: string) => { mudancas.push(`set ${k}`); dados.set(k, v); },
+      removeItem: (k: string) => { mudancas.push(`remove ${k}`); dados.delete(k); },
+    },
+  };
+}
+
+const OUTUBRO = 'nfse-painel:das-aliquota:2026-10';
+
+test('carga sem digitação não grava nem apaga, mesmo com valor restaurado pelo navegador', () => {
+  const { storage, mudancas } = memoria([[OUTUBRO, '5,47']]);
+  const c = cartao(storage, { semModulo: true });
+  c.el('das-aliquota').value = '9';
+  c.guardarAliquotaDigitada();
+  c.abrirDas('2026-10');
+  c.ligarModulo();
+  c.guardarAliquotaDigitada();
+  c.abrirDas('2026-09');
+  assert.deepEqual(mudancas, []);
+});
+
+test('sem competência, nada é gravado nem apagado', () => {
+  const { storage, mudancas } = memoria();
+  const c = cartao(storage);
+  c.el('das-aliquota').value = '5';
+  c.digitouAliquota();
+  c.guardarAliquotaDigitada();
+  c.el('das-aliquota').value = '';
+  c.digitouAliquota();
+  c.abrirDas('2026-10');
+  assert.deepEqual(mudancas, []);
+});
+
+test('o digitado antes de o módulo carregar vai para o mês em que foi digitado, inclusive o campo limpo', () => {
+  const { storage, dados } = memoria([[OUTUBRO, '5,47']]);
+  const c = cartao(storage, { semModulo: true });
+  c.abrirDas('2026-10');
+  c.el('das-aliquota').value = '';
+  c.digitouAliquota();
+  c.abrirDas('2026-09');
+  c.el('das-aliquota').value = '6';
+  c.digitouAliquota();
+  assert.deepEqual([...dados], [[OUTUBRO, '5,47']]);
+  // Voltar ao mês mostra o que ainda está pendente, não o valor antigo.
+  c.abrirDas('2026-10');
+  assert.equal(c.el('das-aliquota').value, '');
+  c.abrirDas('2026-09');
+  assert.equal(c.el('das-aliquota').value, '6');
+  c.ligarModulo();
+  assert.deepEqual([...dados], [['nfse-painel:das-aliquota:2026-09', '6']]);
+});
+
+test('o mês novo é anunciado depois da pausa, mesmo com o mesmo texto do anterior', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const c = cartao(memoria().storage);
+  const anuncio = () => c.el('das-anuncio').textContent;
+  c.abrirDas('2026-10');
+  c.mostrarDas(1000, true, false, 0);
+  t.mock.timers.tick(500);
+  assert.equal(anuncio(), 'Informe a alíquota para ver o DAS esperado.');
+  c.abrirDas('2026-09');
+  assert.equal(anuncio(), '');
+  c.mostrarDas(2000, true, false, 0);
+  t.mock.timers.tick(500);
+  assert.equal(anuncio(), 'Informe a alíquota para ver o DAS esperado.');
+  // O anúncio ainda agendado do mês antigo não sai depois da troca.
+  c.mostrarDas(3000, true, false, 0);
+  c.abrirDas('2026-08');
+  t.mock.timers.tick(500);
+  assert.equal(anuncio(), '');
+});
+
+test('o que já foi gravado não é regravado no próximo ponto de gravação', () => {
+  const { storage, mudancas } = memoria();
+  const c = cartao(storage);
+  c.abrirDas('2026-10');
+  c.el('das-aliquota').value = '6';
+  c.digitouAliquota();
+  c.guardarAliquotaDigitada();
+  c.guardarAliquotaDigitada();
+  assert.deepEqual(mudancas, [`set ${OUTUBRO}`]);
+});
+
+test('alíquota zero tem texto próprio, diferente do campo vazio', () => {
+  const c = cartao(memoria().storage);
+  c.mostrarDas(1000, true, false, 0);
+  assert.equal(c.el('das-resultado').textContent, 'Informe a alíquota para ver o DAS esperado.');
+  c.el('das-aliquota').value = '0,00';
+  c.atualizarDas();
+  assert.equal(c.el('das-resultado').textContent, 'Alíquota zero: sem DAS esperado.');
+  c.mostrarDas(1000, true, false, 1);
+  assert.match(c.el('das-resultado').textContent, /^Alíquota zero: sem DAS esperado\. Total incompleto: 1 /);
+});
 
 test('o cartão guarda só a alíquota, por competência, e limpa a guia na troca de mês', () => {
   const dados = new Map<string, string>();
-  const { abrirDas, mostrarDas, atualizarDas, salvarAliquota, el } = cartao({
+  const { abrirDas, mostrarDas, atualizarDas, digitouAliquota, guardarAliquotaDigitada, el } = cartao({
     getItem: (k: string) => dados.get(k) ?? null,
     setItem: (k: string, v: string) => dados.set(k, v),
     removeItem: (k: string) => dados.delete(k),
@@ -133,7 +243,8 @@ test('o cartão guarda só a alíquota, por competência, e limpa a guia na troc
   abrirDas('2026-10');
   mostrarDas(1000, true, false);
   el('das-aliquota').value = '5,47';
-  salvarAliquota();
+  digitouAliquota();
+  guardarAliquotaDigitada();
   el('das-guia').value = '60';
   atualizarDas();
   assert.match(resultado(), /diverge em R\$ 5,30, guia acima/);
@@ -160,27 +271,30 @@ test('localStorage que falha não quebra o cartão nem deixa a alíquota antiga 
   const cheio = cartao({ getItem: (k: string) => dados.get(k) ?? null, setItem: cota, removeItem: (k: string) => dados.delete(k) });
   cheio.abrirDas('2026-10');
   cheio.el('das-aliquota').value = '6,10';
-  cheio.salvarAliquota();
+  cheio.digitouAliquota();
+  cheio.guardarAliquotaDigitada();
   assert.equal(dados.size, 0);
 
   const bloqueado = cartao({ getItem: cota, setItem: cota, removeItem: cota });
   bloqueado.abrirDas('2026-10');
   bloqueado.el('das-aliquota').value = '5,47';
-  bloqueado.salvarAliquota();
+  bloqueado.digitouAliquota();
+  bloqueado.guardarAliquotaDigitada();
   bloqueado.mostrarDas(1000, true, false);
   assert.match(bloqueado.el('das-resultado').textContent, /Informe o valor da guia/);
 });
 
 test('digitação inválida não apaga a alíquota guardada; só o campo vazio apaga', () => {
   const dados = new Map<string, string>();
-  const { abrirDas, salvarAliquota, el } = cartao({
+  const { abrirDas, digitouAliquota, guardarAliquotaDigitada, el } = cartao({
     getItem: (k: string) => dados.get(k) ?? null,
     setItem: (k: string, v: string) => dados.set(k, v),
     removeItem: (k: string) => dados.delete(k),
   });
   const digitar = (texto: string) => {
     el('das-aliquota').value = texto;
-    salvarAliquota();
+    digitouAliquota();
+    guardarAliquotaDigitada();
     return [...dados.values()];
   };
   abrirDas('2026-10');
@@ -273,6 +387,8 @@ test('o cartão mantém a condição da estimativa escrita', () => {
   assert.match(html, /<p class="das-resultado" id="das-resultado">/);
   assert.match(html, /id="das-anuncio" role="status" aria-live="polite"/);
   assert.match(html, /<p class="das-lida" id="das-lida"><\/p>/);
+  assert.match(html, /dasAliquota\.addEventListener\('input', digitouAliquota\)/);
+  assert.match(html, /import\('\/das\.mjs'\)\.then\(ligarDas\)/);
   assert.match(html, /dasAliquota\.addEventListener\('change', guardarAliquotaDigitada\)/);
   assert.match(html, /addEventListener\('pagehide', guardarAliquotaDigitada\)/);
 });

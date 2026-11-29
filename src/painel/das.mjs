@@ -1,6 +1,8 @@
 // Conferência do DAS: o navegador e o teste importam este mesmo módulo.
 
 const TOLERANCIA_CENTAVOS = 5;
+// Muito acima disso o ponto flutuante já não guarda os centavos.
+const GUIA_MAXIMA = 1_000_000_000;
 
 /**
  * Valores em reais, alíquota em %. A conta é feita em centavos inteiros.
@@ -50,8 +52,9 @@ function motivoDoFormato(texto) {
  * @returns {{ valor: number | null, motivo: string }}
  */
 export function lerAliquota(entrada) {
+  // Só o campo vazio é neutro: um "%" sozinho é entrada inválida.
+  if (!entrada.trim()) return { valor: null, motivo: '' };
   const texto = entrada.trim().replace(/\s*%$/, '');
-  if (!texto) return { valor: null, motivo: '' };
   // Taxa não tem milhar: "5.125" é decimal.
   const semSinal = texto.replace(/^-/, '');
   if (/^\d*([.,]\d*){2,}$/.test(semSinal)) return invalido('Use um só separador decimal, como 5,47.');
@@ -66,8 +69,8 @@ export function lerAliquota(entrada) {
 
 /** @returns {{ valor: number | null, motivo: string }} */
 export function lerValorGuia(entrada) {
+  if (!entrada.trim()) return { valor: null, motivo: '' };
   const texto = entrada.trim().replace(/^(-?)R\$\s*/i, '$1');
-  if (!texto) return { valor: null, motivo: '' };
   const semSinal = texto.replace(/^-/, '');
   const formato = motivoDoFormato(semSinal);
   if (formato) return invalido(formato);
@@ -76,6 +79,6 @@ export function lerValorGuia(entrada) {
   if (texto.startsWith('-')) return invalido('O valor não pode ser negativo.');
   if (casas(numero) > 2) return invalido('Use no máximo 2 casas decimais.');
   const valor = Number(numero);
-  if (!Number.isSafeInteger(Math.round(valor * 100))) return invalido('Valor grande demais.');
+  if (valor > GUIA_MAXIMA) return invalido('O valor não pode passar de R$ 1.000.000.000,00.');
   return { valor, motivo: '' };
 }

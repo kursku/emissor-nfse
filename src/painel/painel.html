@@ -723,42 +723,51 @@ const dasGuia = document.getElementById('das-guia');
 const dasMes = { competencia: '', total: 0, temNotas: false, semValor: 0 };
 let das = null;
 let esperaDoAnuncio;
-let aliquotaPendente = false;
+// Competência -> texto digitado e ainda não gravado. Só um "input" de verdade entra aqui.
+const aliquotasDigitadas = new Map();
 
-const chaveDaAliquota = () => 'nfse-painel:das-aliquota:' + dasMes.competencia;
+const chaveDaAliquota = (competencia) => 'nfse-painel:das-aliquota:' + competencia;
 
 // Sem localStorage (modo privado, cota), o cartão segue funcionando e só não lembra a alíquota.
 function aliquotaSalva() {
   try {
-    return localStorage.getItem(chaveDaAliquota()) || '';
+    return localStorage.getItem(chaveDaAliquota(dasMes.competencia)) || '';
   } catch (erro) {
     console.warn('Alíquota salva não lida:', erro);
     return '';
   }
 }
 
-function salvarAliquota() {
+function salvarAliquota(competencia, texto) {
+  const chave = chaveDaAliquota(competencia);
   try {
     // Valor inválido no meio da digitação não mexe no que está guardado.
-    if (!dasAliquota.value.trim()) localStorage.removeItem(chaveDaAliquota());
-    else if (das.lerAliquota(dasAliquota.value).valor !== null) localStorage.setItem(chaveDaAliquota(), dasAliquota.value);
+    if (!texto.trim()) localStorage.removeItem(chave);
+    else if (das.lerAliquota(texto).valor !== null) localStorage.setItem(chave, texto);
   } catch (erro) {
     console.warn('Alíquota não guardada:', erro);
     // A alíquota antiga não pode voltar no lugar da que não foi gravada.
-    try { localStorage.removeItem(chaveDaAliquota()); } catch (e) { console.warn('Alíquota antiga não removida:', e); }
+    try { localStorage.removeItem(chave); } catch (e) { console.warn('Alíquota antiga não removida:', e); }
   }
 }
 
 // Grava só quando a digitação termina: "54" é um começo válido de "547", que não é.
 function digitouAliquota() {
-  aliquotaPendente = true;
+  if (dasMes.competencia) aliquotasDigitadas.set(dasMes.competencia, dasAliquota.value);
   atualizarDas();
 }
 
+// Sem o módulo não há como validar: o digitado espera, preso ao mês em que foi digitado.
 function guardarAliquotaDigitada() {
-  if (!das || !aliquotaPendente) return;
-  aliquotaPendente = false;
-  salvarAliquota();
+  if (!das) return;
+  aliquotasDigitadas.forEach((texto, competencia) => salvarAliquota(competencia, texto));
+  aliquotasDigitadas.clear();
+}
+
+function ligarDas(modulo) {
+  das = modulo;
+  guardarAliquotaDigitada();
+  atualizarDas();
 }
 
 function abrirDas(competencia) {
@@ -766,8 +775,14 @@ function abrirDas(competencia) {
   // Voltar no navegador troca o mês sem disparar "change": guarda antes, ainda no mês antigo.
   guardarAliquotaDigitada();
   dasMes.competencia = competencia;
-  dasAliquota.value = aliquotaSalva();
+  dasAliquota.value = aliquotasDigitadas.get(competencia) ?? aliquotaSalva();
   dasGuia.value = '';
+  // Esvazia o anúncio: o do mês novo é falado mesmo quando o texto é igual ao do anterior.
+  // Sem o módulo nada reagendaria: o aviso de "indisponível" tem de sobreviver.
+  if (das) {
+    clearTimeout(esperaDoAnuncio);
+    document.getElementById('das-anuncio').textContent = '';
+  }
 }
 
 function mostrarDas(total, temNotas, estimada, semValor) {
@@ -810,6 +825,9 @@ function atualizarDas() {
     ? 'Total incompleto: ' + dasMes.semValor + ' Nota(s) sem valor fora da soma; sem veredito.' : '';
   if (!(dasMes.total > 0)) return resultadoDas(incompleto || 'Sem resultado: o total da competência é zero.');
   if (aliquota.motivo || guia.motivo) return resultadoDas('Sem resultado: corrija o campo marcado.');
+  if (aliquota.valor === 0) {
+    return resultadoDas(['Alíquota zero: sem DAS esperado.', incompleto].filter(Boolean).join(' '));
+  }
   const { esperado, diferenca, confere } = das.conferirDas(dasMes.total, aliquota.valor, guia.valor);
   if (esperado === null) return resultadoDas('Informe a alíquota para ver o DAS esperado.');
   const previsto = 'DAS esperado (estimativa): ' + brl.format(esperado) + '.';
@@ -830,12 +848,7 @@ dasAliquota.addEventListener('input', digitouAliquota);
 dasAliquota.addEventListener('change', guardarAliquotaDigitada);
 window.addEventListener('pagehide', guardarAliquotaDigitada);
 dasGuia.addEventListener('input', atualizarDas);
-import('/das.mjs').then(modulo => {
-  das = modulo;
-  // O que foi digitado antes de o módulo chegar ainda precisa ser guardado.
-  guardarAliquotaDigitada();
-  atualizarDas();
-}).catch(erro => {
+import('/das.mjs').then(ligarDas).catch(erro => {
   console.error(erro);
   resultadoDas('Conferência indisponível. Recarregue a página.');
 });
