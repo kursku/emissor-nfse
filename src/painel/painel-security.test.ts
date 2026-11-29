@@ -748,6 +748,7 @@ test('usa nfseErrorDetail para devolver o código e registrar diagnóstico segur
       }),
     }, port);
     assert.deepEqual(JSON.parse(response.body), {
+      resultado: 'incerta',
       erro: 'Falha na emissao',
       codigosSefin: ['E0714'],
     });
@@ -805,7 +806,7 @@ test('não devolve stdout nem corpo bruto da SEFIN em respostas de sucesso', asy
     assert.doesNotMatch(importacao.body, /RAW_PROCESS_OUTPUT/);
     assert.equal(emissao.status, 200);
     assert.match(emissao.body, /E0116/);
-    assert.doesNotMatch(emissao.body, /BODY_SEFIN_SECRETO|resultado/);
+    assert.doesNotMatch(emissao.body, /BODY_SEFIN_SECRETO|detalhe/);
   } finally {
     if (antigoModo === undefined) delete process.env['EMITIR_REAL'];
     else process.env['EMITIR_REAL'] = antigoModo;
@@ -849,9 +850,9 @@ test('painel reconhece os dois campos de Chave de acesso e rejeita fallback fals
     const chaveAcesso = await request('/api/emitir', { method: 'POST', token, body }, port);
     const falsa = await request('/api/emitir', { method: 'POST', token, body }, port);
 
-    assert.deepEqual(JSON.parse(chNFSe.body), { autorizada: true, chaveAcesso: chave });
-    assert.deepEqual(JSON.parse(chaveAcesso.body), { autorizada: true, chaveAcesso: chave });
-    assert.deepEqual(JSON.parse(falsa.body), { autorizada: false, chaveAcesso: null });
+    assert.deepEqual(JSON.parse(chNFSe.body), { resultado: 'autorizada', autorizada: true, chaveAcesso: chave });
+    assert.deepEqual(JSON.parse(chaveAcesso.body), { resultado: 'autorizada', autorizada: true, chaveAcesso: chave });
+    assert.deepEqual(JSON.parse(falsa.body), { resultado: 'incerta', autorizada: false, chaveAcesso: null });
   } finally {
     if (antigoModo === undefined) delete process.env['EMITIR_REAL'];
     else process.env['EMITIR_REAL'] = antigoModo;
@@ -895,7 +896,7 @@ test('painel usa o XML autorizado do mesmo nDPS para avançar a sequência', asy
         tomador: TOMADOR_TESTE,
       }),
     }, port);
-    assert.deepEqual(JSON.parse(response.body), { autorizada: true, chaveAcesso: chave });
+    assert.deepEqual(JSON.parse(response.body), { resultado: 'autorizada', autorizada: true, chaveAcesso: chave });
     assert.deepEqual(
       JSON.parse(await readFile(join(outputDir, 'ndps.json'), 'utf8')),
       { proximoNDPS: 42 },
@@ -943,6 +944,7 @@ test('painel não usa XML antigo quando a SEFIN rejeita o mesmo nDPS', async () 
       }),
     }, port);
     assert.deepEqual(JSON.parse(response.body), {
+      resultado: 'rejeitada',
       autorizada: false,
       chaveAcesso: null,
       codigosSefin: ['E0116'],
@@ -985,6 +987,7 @@ test('painel mantém autorização com Chave válida e alerta informativo', asyn
       }),
     }, port);
     assert.deepEqual(JSON.parse(response.body), {
+      resultado: 'autorizada',
       autorizada: true,
       chaveAcesso: chave,
       codigosSefin: ['E0001'],
@@ -1167,7 +1170,7 @@ test('falha EACCES ao procurar XML registra a Venda como a_verificar sem 502', a
       }),
     }, port);
     assert.equal(response.status, 200);
-    assert.deepEqual(JSON.parse(response.body), { autorizada: false, chaveAcesso: null });
+    assert.deepEqual(JSON.parse(response.body), { resultado: 'incerta', autorizada: false, chaveAcesso: null });
 
     const db = initDb(dbPath);
     const venda = db.prepare('SELECT status, fila, erro FROM vendas').get() as {

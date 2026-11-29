@@ -36,6 +36,7 @@ import type { GerarPdf } from '../notas-locais.js';
 import { gerarDanfsePdf } from '../danfse.js';
 import {
   extrairDiagnosticoSefin,
+  extrairItensRaw,
   textoDiagnosticoSefin,
   textoErroSefin,
 } from '../diagnostico-sefin.js';
@@ -785,6 +786,9 @@ app.post('/api/emitir', async (req, res) => {
     if (decisao.estado === 'autorizada' && decisao.codigos.length > 0) {
       console.warn('[server] Avisos SEFIN (nota autorizada): ' + decisao.codigos.join(', '));
     }
+    // A página decide pela classe: autorizada === false não diz se uma Nota pode existir.
+    const classe = chave ? 'autorizada' : decisao.estado === 'rejeitada' ? 'rejeitada' : 'incerta';
+    let mensagensSefin: string[] = [];
     if (!chave) {
       if (decisao.estado === 'rejeitada') {
         try { marcarRejeitada(venda.id_venda, decisao.mensagem); } catch (secundario: unknown) {
@@ -801,6 +805,12 @@ app.post('/api/emitir', async (req, res) => {
         codigos: codigosSefin,
         nDPS: input.nDPS,
       });
+      if (classe === 'rejeitada') {
+        mensagensSefin = [...new Set([
+          diagnostico?.descricao,
+          ...extrairItensRaw(resultado).filter((item) => item.tipo === 'erro').map((item) => item.descricao),
+        ].filter((texto) => texto !== undefined))];
+      }
       console.error('[server] Resposta SEFIN:\n' + textoDiagnosticoSefin(
         diagnostico ?? { nDPS: input.nDPS },
       ));
@@ -816,9 +826,11 @@ app.post('/api/emitir', async (req, res) => {
       throw new Error(`Venda ${venda.id_venda} ficou para conferência; conciliação manual necessária.`);
     }
     res.json({
+      resultado: classe,
       autorizada: chave !== null,
       chaveAcesso: chave,
       ...(codigosSefin.length > 0 ? { codigosSefin } : {}),
+      ...(mensagensSefin.length > 0 ? { mensagensSefin } : {}),
     });
   } catch (err: unknown) {
     const diagnosticoSefin = extrairDiagnosticoSefin(err, {
@@ -840,12 +852,14 @@ app.post('/api/emitir', async (req, res) => {
     }
     if (falhaAoGravarTransicao) {
       res.status(500).json({
+        resultado: 'incerta',
         erro: `Venda ${idVendaEmissao ?? '(desconhecida)'} ficou para conferência; conciliação manual necessária.`,
       });
       return;
     }
     if (err instanceof ConflitoEmissaoError) {
-      res.status(409).json({ erro: err.message });
+      // Com a Venda já reservada, o conflito vem de gravar a Nota: a SEFIN já respondeu.
+      res.status(409).json({ ...(idVendaEmissao ? { resultado: 'incerta' } : {}), erro: err.message });
       return;
     }
     console.error('[server] Erro na emissao:\n' + mascararDocumentos(textoErro));
@@ -854,6 +868,7 @@ app.post('/api/emitir', async (req, res) => {
       ...extrairCodigosSefin(textoErro),
     ])];
     res.status(502).json({
+      resultado: 'incerta',
       erro: 'Falha na emissao',
       ...(codigosSefin.length > 0 ? { codigosSefin } : {}),
     });

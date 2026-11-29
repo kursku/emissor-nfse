@@ -416,29 +416,27 @@ test('Importar e Simular em curso ficam focáveis e recusam o segundo acionament
 });
 
 test('Emitir nunca manda um segundo pedido enquanto o primeiro está em curso', async () => {
-  let semRede = false;
   let barrados = 0;
   let acionados = 0;
   const btn = botaoFalso();
   const nos: Record<string, any> = { 'btn-emitir': btn };
-  const el = (id: string) => (nos[id] ??= { textContent: '', className: '' });
+  const el = (id: string) => (nos[id] ??= { textContent: '', className: '', addEventListener() {} });
   const respostas: Array<() => void> = [];
   let confirmacoes = 0;
   let aceitar = true;
   let enviar!: (e: object) => Promise<void>;
   new Function(
-    'form', 'modoSimulacao', 'alert', 'confirm', 'document', 'FormData', 'fetch', 'brl', 'painelToken', 'carregarResumo', 'carregarPayload',
+    'form', 'modoSimulacao', 'emissaoPermitida', 'alert', 'confirm', 'document', 'FormData', 'fetch', 'brl', 'painelToken', 'carregarResumo', 'carregarPayload',
     trecho('let emissaoEmCurso', '// --- Init ---').replace("await import('/painel-payload.mjs')", 'await carregarPayload()'),
   )(
     { addEventListener: (_tipo: string, ouvinte: typeof enviar) => { enviar = ouvinte; } },
     false,
+    true,
     () => {},
     () => { confirmacoes++; return aceitar; },
     { getElementById: el },
     class { entries() { return [][Symbol.iterator](); } },
-    () => (semRede
-      ? Promise.reject(new Error('rede'))
-      : new Promise((ok) => respostas.push(() => ok({ json: async () => ({ autorizada: true, chaveAcesso: 'x' }) })))),
+    () => new Promise((ok) => respostas.push(() => ok({ status: 200, json: async () => ({ resultado: 'autorizada', chaveAcesso: 'x' }) }))),
     { format: String },
     '',
     () => {},
@@ -478,17 +476,6 @@ test('Emitir nunca manda um segundo pedido enquanto o primeiro está em curso', 
   respostas[1]!();
   await depois;
 
-  // Falha de rede solta o botão e a trava.
-  semRede = true;
-  await enviar(evento);
-  assert.deepEqual(btn.attrs, {});
-  assert.equal(btn.textContent, 'Emitir NFS-e (produção real)');
-  semRede = false;
-  const aposFalha = enviar(evento);
-  await passo();
-  assert.equal(respostas.length, 3);
-  respostas[2]!();
-  await aposFalha;
   assert.equal(barrados, acionados);
 });
 
@@ -496,11 +483,12 @@ test('em simulação o formulário não manda pedido nenhum', async () => {
   let pedidos = 0;
   let barrado = false;
   let enviar!: (e: object) => Promise<void>;
-  new Function('form', 'modoSimulacao', 'alert', 'fetch', trecho('let emissaoEmCurso', '// --- Init ---'))(
+  new Function('form', 'modoSimulacao', 'alert', 'fetch', 'document', trecho('let emissaoEmCurso', '// --- Init ---'))(
     { addEventListener: (_tipo: string, ouvinte: typeof enviar) => { enviar = ouvinte; } },
     true,
     () => {},
     () => { pedidos++; },
+    { getElementById: () => ({ addEventListener() {} }) },
   );
   await enviar({ preventDefault: () => { barrado = true; } });
   assert.deepEqual([barrado, pedidos], [true, 0]);

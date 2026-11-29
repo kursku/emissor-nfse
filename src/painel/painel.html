@@ -157,6 +157,8 @@
   .btn-emitir:disabled { background: #5f6672; cursor: not-allowed; }
   .btn-emitir[aria-disabled="true"] { background: #5f6672; cursor: wait; }
   #emitir-motivo { margin: .5rem 0 0; font-size: .85rem; color: #555; }
+  #btn-emitir.travado { cursor: not-allowed; }
+  #ver-a-verificar { margin-top: .8rem; background: #92400e; }
   #resultado { margin-top: 1rem; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .8rem; background: #fff; border-radius: 8px; padding: 1rem; border: 1px solid #d0d4dc; }
   #resultado.ok { border-color: #2e7d32; background: #e8f5e9; }
   #resultado.erro { border-color: #c0392b; background: #fdecea; }
@@ -392,6 +394,7 @@
     <p id="emitir-motivo"></p>
   </form>
   <pre id="resultado" role="status"></pre>
+  <button type="button" class="btn-acao" id="ver-a-verificar" hidden>Abrir Vendas: A verificar</button>
 </section>
 </div>
 </main>
@@ -1052,6 +1055,8 @@ window.addEventListener('popstate', mostrarSecao);
 
 // --- Config ---
 let modoSimulacao = true;
+// Só a configuração lida diz que o servidor emite de verdade.
+let emissaoPermitida = false;
 const painelToken = document.querySelector('meta[name="painel-token"]')?.content || '';
 fetch('/api/config').then(r => {
   if (!r.ok) throw new Error('config ' + r.status);
@@ -1072,10 +1077,12 @@ fetch('/api/config').then(r => {
       : 'Desabilitado: ambiente desconhecido';
   } else {
     document.getElementById('aviso-prod').style.display = 'block';
+    emissaoPermitida = true;
   }
   document.getElementById('emitir-motivo').textContent = document.getElementById('btn-emitir').title;
 }).catch(() => {
   modoSimulacao = true;
+  emissaoPermitida = false;
   document.getElementById('btn-emitir').disabled = true;
   document.getElementById('faixa-ambiente').textContent =
     'Não foi possível ler o ambiente. Recarregue a página antes de emitir.';
@@ -1418,13 +1425,15 @@ function atualizaIss() {
 
 // Trava contra a emissão dupla: marcada antes da primeira espera, solta só no fim.
 let emissaoEmCurso = false;
+// Resultado desconhecido trava o envio até recarregar: a Nota pode já existir.
+let emissaoIncerta = false;
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (modoSimulacao) {
     alert('Emissão real desabilitada em modo simulação.');
     return;
   }
-  if (emissaoEmCurso) return;
+  if (!emissaoPermitida || emissaoEmCurso || emissaoIncerta) return;
   emissaoEmCurso = true;
   try {
     await emitirDoFormulario();
@@ -1442,28 +1451,67 @@ async function emitirDoFormulario() {
   // Sem "disabled", que largaria o foco no body.
   btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Emitindo...';
   out.className = ''; out.textContent = 'Enviando para a SEFIN Nacional...';
+  // Até prova em contrário o resultado é desconhecido.
+  let classe = 'incerta';
+  let j = null;
   try {
     const r = await fetch('/api/emitir', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Painel-Token': painelToken },
       body: JSON.stringify(payload),
     });
-    const j = await r.json();
-    if (j.autorizada) {
-      out.className = 'ok';
-      out.textContent = 'NFS-e AUTORIZADA\n\nChave de acesso: ' + j.chaveAcesso;
-    } else {
-      out.className = 'erro';
-      out.textContent = 'NÃO AUTORIZADA\n\n' + JSON.stringify(j, null, 2);
-    }
+    j = await r.json();
+    if (['autorizada', 'rejeitada', 'incerta'].includes(j?.resultado)) classe = j.resultado;
+    else if (j && !j.resultado && r.status >= 400 && r.status < 500) classe = 'pre-envio';
   } catch (err) {
-    out.className = 'erro';
-    out.textContent = 'Falha de comunicação: ' + err.message;
-  } finally {
-    btn.removeAttribute('aria-disabled'); btn.textContent = 'Emitir NFS-e (produção real)';
-    // A emissão pode deixar a venda em erro ou a_verificar: o selo precisa mostrar.
-    carregarResumo();
+    console.error(err);
   }
+  emissaoIncerta = classe === 'incerta';
+  out.className = classe === 'autorizada' ? 'ok' : 'erro';
+  out.textContent = textoDoResultado(classe, j);
+  btn.textContent = 'Emitir NFS-e (produção real)';
+  if (emissaoIncerta) {
+    btn.classList.add('travado');
+    document.getElementById('emitir-motivo').textContent =
+      'Travado: o resultado da última emissão é desconhecido. Recarregue a página para liberar.';
+    document.getElementById('ver-a-verificar').hidden = false;
+  } else {
+    btn.removeAttribute('aria-disabled');
+  }
+  // A emissão pode deixar a venda em erro ou a_verificar: o selo precisa mostrar.
+  carregarResumo();
 }
+
+function textoDoResultado(classe, j) {
+  if (classe === 'autorizada') return 'NFS-e AUTORIZADA\n\nChave de acesso: ' + j.chaveAcesso;
+  if (classe === 'rejeitada') {
+    const motivos = [
+      ...(j.codigosSefin?.length ? ['Códigos: ' + j.codigosSefin.join(', ')] : []),
+      ...(j.mensagensSefin ?? []),
+    ].join('\n');
+    return ['NÃO AUTORIZADA pela SEFIN', motivos, 'Nenhuma Nota foi criada; corrija e emita de novo.']
+      .filter(Boolean).join('\n\n');
+  }
+  if (classe === 'pre-envio') {
+    return 'Emissão não realizada: ' + (j.erro || 'pedido recusado pelo servidor.') + '\n\nNada foi enviado à SEFIN.';
+  }
+  return [
+    "Resultado desconhecido: a Nota pode ter sido emitida. Não emita de novo. Confira em Vendas, filtro 'A verificar', e concilie.",
+    // Gravação que falhou deixa a Venda em emitindo; falha antes do envio, em erro.
+    "Se não aparecer lá, olhe também 'Emitindo', 'Emitida' e 'Erro'. Lista vazia não prova que não há Nota: confirme no portal nacional antes de emitir outra.",
+    'O botão Emitir fica travado até você recarregar a página.',
+    // Motivo e códigos só entram quando é o nosso servidor falando (o motivo nomeia a Venda a conciliar).
+    j?.resultado === 'incerta' ? j.erro : '',
+    j?.resultado === 'incerta' && j.codigosSefin?.length ? 'Códigos: ' + j.codigosSefin.join(', ') : '',
+  ].filter(Boolean).join('\n\n');
+}
+
+document.getElementById('ver-a-verificar').addEventListener('click', () => {
+  filtroStatus.value = 'a_verificar';
+  document.getElementById('filtro-q').value = '';
+  paginaAtual = 1;
+  // O link do menu troca de seção sem recarregar: recarregar soltaria a trava.
+  document.querySelector('nav a[data-secao="vendas"]').click();
+});
 
 // --- Init ---
 // Venda parada passa dos 15 minutos sem nenhum clique, e a CLI muda o banco por fora.
