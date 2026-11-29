@@ -24,7 +24,16 @@ import {
   ConflitoEmissaoError,
 } from '../store.js';
 import { mascaraDoc, mascararDocumentos } from '../mascara.js';
-import { listarCompetencias, notasDaCompetencia } from '../notas-locais.js';
+import {
+  ArquivoDaNotaError,
+  listarCompetencias,
+  notasDaCompetencia,
+  pdfDaNota,
+  pdfEmCache,
+  xmlDaNota,
+} from '../notas-locais.js';
+import type { GerarPdf } from '../notas-locais.js';
+import { gerarDanfsePdf } from '../danfse.js';
 import {
   extrairDiagnosticoSefin,
   textoDiagnosticoSefin,
@@ -33,6 +42,7 @@ import {
 import { exigirEmissaoValida } from '../validar-emissao.js';
 import {
   buscarChaveNoXmlPorNdps,
+  chaveAcessoValida,
   classificarRespostaEmissao,
   MENSAGEM_CHAVE_A_VERIFICAR,
 } from '../chave-acesso.js';
@@ -87,6 +97,9 @@ export interface PainelDependencies {
   marcarTentativaRejeitada?: typeof marcarTentativaRejeitada;
   buscarChaveNoXmlPorNdps?: typeof buscarChaveNoXmlPorNdps;
   outputDir?: string;
+  gerarDanfsePdf?: GerarPdf;
+  /** Só para teste: o padrão é PRAZO_GERACAO_PDF_MS. */
+  prazoPdfMs?: number;
   dbPath?: string;
   defaults?: EmissaoInput;
   ambiente?: 1 | 2;
@@ -373,6 +386,55 @@ export function createPainelApp(deps: PainelDependencies = {}) {
       return;
     }
     await responderNotas(res, () => notasDaCompetencia(dbPath, pastaDasNotas(), competencia));
+  });
+
+  // NFSE_DANFSE_BROWSER vem do shell ou do .env, do mesmo jeito que NFSE_OUTPUT_DIR: sem config.ts e sem carregar o .env no processo.
+  const gerarPdf: GerarPdf = deps.gerarDanfsePdf ?? (async (xml) => gerarDanfsePdf(xml, {
+    browser: lerVariavel('NFSE_DANFSE_BROWSER', process.env, deps.envPath ?? join(ROOT, '.env'))?.trim() || undefined,
+  }));
+
+  async function enviarArquivo(
+    req: express.Request,
+    res: express.Response,
+    extensao: 'xml' | 'pdf',
+    ler: (outputDir: string, chave: string) => Promise<Buffer>,
+  ): Promise<void> {
+    const { chave } = req.params;
+    if (!chaveAcessoValida(chave)) {
+      res.status(400).json({ erro: 'Chave de acesso inválida: use 50 dígitos' });
+      return;
+    }
+    try {
+      const conteudo = await ler(pastaDasNotas(), chave);
+      // O XML vai como anexo: renderizado na origem do painel, poderia executar script.
+      res.set({
+        'Content-Type': `application/${extensao}`,
+        'Content-Disposition': `${extensao === 'xml' ? 'attachment' : 'inline'}; filename="${chave}.${extensao}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      });
+      res.end(conteudo);
+    } catch (err: unknown) {
+      const recusa = err instanceof ArquivoDaNotaError ? err : null;
+      if (!recusa || recusa.cause) {
+        console.error(`[server] Falha no ${extensao} da Nota, chave ${chave}: ` +
+          mascararDocumentos(String(recusa?.cause ?? err)));
+      }
+      res.status(recusa?.status ?? 500).json({ erro: recusa?.message ?? 'Falha ao ler o arquivo da Nota' });
+    }
+  }
+
+  app.get('/api/notas/:chave/xml', async (req, res) => {
+    await enviarArquivo(req, res, 'xml', xmlDaNota);
+  });
+
+  // Antes do GET, que o Express também usaria para HEAD: HEAD não pode abrir o navegador.
+  app.head('/api/notas/:chave/pdf', async (req, res) => {
+    await enviarArquivo(req, res, 'pdf', pdfEmCache);
+  });
+
+  app.get('/api/notas/:chave/pdf', async (req, res) => {
+    await enviarArquivo(req, res, 'pdf', (outputDir, chave) => pdfDaNota(outputDir, chave, gerarPdf, deps.prazoPdfMs));
   });
 
   app.get('/api/config', (_req, res) => {
