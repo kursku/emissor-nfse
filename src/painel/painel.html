@@ -62,7 +62,13 @@
   .detalhe-nota dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .8rem; margin: 0 0 .6rem; }
   .detalhe-nota dt { color: #555; }
   .detalhe-nota dd { margin: 0; }
-  .detalhe-nota button, .detalhe-nota a { padding: .2rem .6rem; border: 1px solid #c6cad2; border-radius: 4px; background: #fff; font: inherit; color: #1a1a2e; text-decoration: none; cursor: pointer; }
+  #fech-alerta p { margin: 0; }
+  #fech-alerta p:empty { display: none; }
+  #fech-alerta-texto:not(:empty) + #fech-orfas:not([hidden]) { margin-top: .6rem; }
+  #fech-orfas ul { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+  #fech-orfas li { margin-top: .6rem; padding-top: .6rem; border-top: 1px solid #ffc107; }
+  #fech-orfas li [role="status"]:not(:empty) { margin-top: .5rem; }
+  .detalhe-nota button, .detalhe-nota a, #fech-orfas button, #fech-orfas a { padding: .2rem .6rem; border: 1px solid #c6cad2; border-radius: 4px; background: #fff; font: inherit; color: #1a1a2e; text-decoration: none; cursor: pointer; }
   .detalhe-nota button:disabled { color: #767676; background: #f1f5f9; cursor: default; }
   .detalhe-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
   .detalhe-nota [role="status"]:not(:empty) { margin-top: .5rem; }
@@ -171,7 +177,13 @@
     <div id="fech-resumo">
       <div class="fech-total" id="fech-total"></div>
       <div class="fech-quantidade" id="fech-quantidade"></div>
-      <p class="aviso" id="fech-alerta" role="status" hidden></p>
+    </div>
+    <div class="aviso" id="fech-alerta" hidden>
+      <p id="fech-alerta-texto" role="status"></p>
+      <div id="fech-orfas">
+        <p id="fech-orfas-titulo" role="status"></p>
+        <ul id="fech-orfas-lista"></ul>
+      </div>
     </div>
     <section class="das" aria-labelledby="das-titulo">
       <h3 id="das-titulo">Conferência do DAS (estimativa)</h3>
@@ -410,9 +422,9 @@ function rotuloDaCompetencia(competencia, resumo) {
     .toLocaleDateString('pt-BR', { month: 'short', timeZone: 'UTC' })
     .replace('.', '') + '/' + competencia.slice(0, 4);
   if (!resumo) return mes;
-  const { total, quantidade, estimada } = resumo;
+  const { total, quantidade, estimada, orfas } = resumo;
   return mes + ' · ' + brl.format(total) + ' · ' + quantidade + (quantidade === 1 ? ' nota' : ' notas') +
-    (estimada ? ' (estimada)' : '');
+    (estimada ? ' (estimada)' : '') + (orfas ? ' · ' + orfas + ' fora do banco' : '');
 }
 
 function dataDeEmissao(emitidaEm) {
@@ -572,8 +584,6 @@ function detalheDaNota(nota, id) {
   detalhe.id = id;
   detalhe.className = 'detalhe-nota';
   detalhe.hidden = true;
-  detalhe.dataset.chave = nota.chave;
-  if (nota.temXml) detalhe.dataset.temXml = '1';
 
   const chave = elemento('span', nota.chave);
   const statusCopia = avisoDaLinha();
@@ -587,9 +597,20 @@ function detalheDaNota(nota, id) {
     elemento('dt', 'Venda de origem'), elemento('dd', nota.idVenda || '—'),
   );
 
-  const xml = botao('Baixar XML', () => baixarArquivo(detalhe, 'xml'));
+  const caixa = document.createElement('td');
+  caixa.colSpan = 5;
+  caixa.append(lista, ...arquivosDaNota(detalhe, nota));
+  detalhe.append(caixa);
+  return detalhe;
+}
+
+// Linha da Nota e item de órfã: os mesmos botões e o mesmo download. "alvo" é o que baixarArquivo lê.
+function arquivosDaNota(alvo, nota) {
+  alvo.dataset.chave = nota.chave;
+  if (nota.temXml) alvo.dataset.temXml = '1';
+  const xml = botao('Baixar XML', () => baixarArquivo(alvo, 'xml'));
   xml.disabled = !nota.temXml;
-  const pdf = botao('Baixar PDF', () => baixarArquivo(detalhe, 'pdf'));
+  const pdf = botao('Baixar PDF', () => baixarArquivo(alvo, 'pdf'));
   pdf.disabled = !(nota.temPdf || nota.temXml);
   const acoes = elemento('div', '', 'detalhe-acoes');
   acoes.append(xml, pdf);
@@ -598,12 +619,20 @@ function detalheDaNota(nota, id) {
       ? 'XML ausente ou ilegível na pasta de saída; confira o terminal do painel.'
       : 'XML e PDF indisponíveis: arquivo ausente ou ilegível na pasta de saída; confira o terminal do painel.'));
   }
+  return [acoes, avisoDaLinha('status-pdf'), avisoDaLinha('status-xml')];
+}
 
-  const caixa = document.createElement('td');
-  caixa.colSpan = 5;
-  caixa.append(lista, acoes, avisoDaLinha('status-pdf'), avisoDaLinha('status-xml'));
-  detalhe.append(caixa);
-  return detalhe;
+function itemDaOrfa(orfa) {
+  const item = document.createElement('li');
+  const dados = elemento('div', [
+    'Nota ' + (orfa.nNFSe || '—'),
+    'nDPS ' + (orfa.ndps ?? '—'),
+    orfa.tomador || '—',
+    orfa.valor == null ? '—' : brl.format(orfa.valor),
+  ].join(' · '));
+  if (orfa.homologacao) dados.append(' ', elemento('span', 'homologação, fora do total', 'homologacao'));
+  item.append(dados, elemento('div', 'Chave ' + orfa.chave), ...arquivosDaNota(item, orfa));
+  return item;
 }
 
 function linhaDaNota(nota, indice) {
@@ -648,13 +677,20 @@ function linhaDaNota(nota, indice) {
 }
 
 // O total é conferido contra a guia: o que o enfraquece precisa estar ao lado dele.
-function alertaDoTotal(notas) {
-  const contar = n => n + (n === 1 ? ' Nota' : ' Notas');
+const contarNotas = n => n + (n === 1 ? ' Nota' : ' Notas');
+const tituloDasOrfas = n => contarNotas(n) + (n === 1 ? ' autorizada' : ' autorizadas') +
+  ' fora do banco, não ' + (n === 1 ? 'somada' : 'somadas');
+const textoForaDoTotal = n => contarNotas(n) + ' fora do total: sem data válida';
+
+// foraDoTotal é do banco inteiro: Nota sem data não tem mês.
+function alertaDoTotal(notas, foraDoTotal, orfasIndisponiveis) {
   const estimadas = notas.filter(n => n.competenciaEstimada).length;
   const semValor = notas.filter(n => n.valor == null).length;
   const partes = [];
-  if (semValor) partes.push(contar(semValor) + ' sem valor, fora do total');
-  if (estimadas) partes.push(contar(estimadas) + ' sem XML legível, com mês e valor vindos do banco (confira NFSE_OUTPUT_DIR e o terminal do painel)');
+  if (semValor) partes.push(contarNotas(semValor) + ' sem valor, fora do total');
+  if (estimadas) partes.push(contarNotas(estimadas) + ' sem XML legível, com mês e valor vindos do banco (confira NFSE_OUTPUT_DIR e o terminal do painel)');
+  if (foraDoTotal) partes.push(textoForaDoTotal(foraDoTotal));
+  if (orfasIndisponiveis) partes.push('não foi possível procurar Notas fora do banco (confira o terminal do painel)');
   return partes.length ? 'Atenção: ' + partes.join('; ') + '.' : '';
 }
 
@@ -665,13 +701,14 @@ async function carregarFechamento() {
   document.getElementById('fech-conteudo').hidden = true;
   avisoFechamento('Carregando...');
   try {
-    const lista = await buscarJson('/api/notas/competencias');
+    const resumo = await buscarJson('/api/notas/competencias');
     if (pedido !== pedidoFechamento) return;
+    const { competencias: lista, foraDoTotal } = resumo;
     competencias = lista;
     const atual = competenciaDaUrl() || lista[0]?.competencia;
     document.getElementById('fech-mes').hidden = !atual;
     if (!atual) {
-      avisoFechamento('Nenhuma Nota registrada ainda.');
+      avisoFechamento(alertaDoTotal([], foraDoTotal, resumo.orfasIndisponiveis) || 'Nenhuma Nota registrada ainda.');
       return;
     }
     if (competenciaDaUrl() !== atual) history.replaceState(null, '', urlDaCompetencia(atual));
@@ -696,18 +733,23 @@ async function carregarFechamento() {
       mes.notas.filter(n => n.valor == null && !n.homologacao).length);
     document.getElementById('fech-resumo').hidden = semLinhas;
     document.getElementById('fech-livro').hidden = semLinhas;
+    // O alerta é montado antes da saída do mês sem linhas: as órfãs aparecem mesmo assim.
+    const texto = alertaDoTotal(mes.notas, foraDoTotal, mes.orfasIndisponiveis);
+    document.getElementById('fech-alerta-texto').textContent = texto;
+    const temOrfas = mes.orfas.length > 0;
+    document.getElementById('fech-orfas').hidden = !temOrfas;
+    document.getElementById('fech-orfas-titulo').textContent = temOrfas ? tituloDasOrfas(mes.orfas.length) : '';
+    document.getElementById('fech-orfas-lista').replaceChildren(...mes.orfas.map(itemDaOrfa));
+    document.getElementById('fech-alerta').hidden = !texto && !temOrfas;
     if (mes.notas.length === 0) {
       document.getElementById('fech-conteudo').hidden = false;
-      avisoFechamento('Nenhuma Nota nesta competência.');
+      avisoFechamento(temOrfas ? 'Nenhuma Nota registrada no banco nesta competência.' : 'Nenhuma Nota nesta competência.');
       return;
     }
     document.getElementById('fech-total').textContent = brl.format(mes.total);
     document.getElementById('fech-total-rodape').textContent = brl.format(mes.total);
     document.getElementById('fech-quantidade').textContent =
       mes.quantidade + (mes.quantidade === 1 ? ' Nota na competência' : ' Notas na competência');
-    const alerta = document.getElementById('fech-alerta');
-    alerta.textContent = alertaDoTotal(mes.notas);
-    alerta.hidden = !alerta.textContent;
     document.getElementById('fech-notas').replaceChildren(...mes.notas.flatMap(linhaDaNota));
     document.getElementById('fech-conteudo').hidden = false;
     avisoFechamento('');
