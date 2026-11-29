@@ -1275,7 +1275,7 @@ test('falha antes da reserva não marca tentativa de nenhuma Venda', async () =>
       token,
       body: JSON.stringify({ ...EMISSAO_TESTE, tomador: TOMADOR_TESTE, vServ: 100 }),
     }, port);
-    assert.equal(response.status, 502);
+    assert.equal(response.status, 422);
     assert.equal(marcas, 0);
     const database = initDb(dbPath);
     assert.equal((database.prepare('SELECT COUNT(*) AS n FROM tentativas_emissao').get() as { n: number }).n, 0);

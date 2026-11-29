@@ -1,4 +1,4 @@
-/** Formulário de emissão manual: os trechos de configuração e de envio de painel.html, com DOM e fetch falsos. */
+/** Formulário de emissão manual: os trechos de configuração e de envio de painel.html, com DOM, fetch e localStorage falsos. */
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,46 +12,86 @@ function trecho(de: string, ate: string): string {
   return html.slice(inicio, fim);
 }
 
-type Resposta = { status: number; corpo?: unknown } | 'sem-rede';
+type Resposta = { status: number; corpo?: unknown } | 'sem-rede' | 'prazo';
 
 const REAL = { modoSimulacao: false, ambiente: 1, mensagemAmbiente: 'faixa' };
+const CHAVE_PENDENTE = 'nfse-painel:emissao-pendente';
 const passo = () => new Promise((ok) => setImmediate(ok));
 
+/** localStorage de um navegador; duas páginas com o mesmo objeto são duas abas, ou uma recarga. */
+function armazem(inicial?: string) {
+  const dados = new Map<string, string>(inicial === undefined ? [] : [[CHAVE_PENDENTE, inicial]]);
+  return {
+    dados,
+    falha: false,
+    getItem(chave: string) { if (this.falha) throw new Error('SecurityError'); return dados.get(chave) ?? null; },
+    setItem(chave: string, valor: string) { if (this.falha) throw new Error('QuotaExceededError'); dados.set(chave, valor); },
+    removeItem(chave: string) { if (this.falha) throw new Error('SecurityError'); dados.delete(chave); },
+  };
+}
+const guardado = (a: ReturnType<typeof armazem>) => {
+  const texto = a.dados.get(CHAVE_PENDENTE);
+  return texto === undefined ? null : JSON.parse(texto);
+};
+
 /** `cfg: null` deixa /api/config pendente. `corpo` ausente imita corpo que não é JSON. */
-async function pagina({ cfg = REAL as object | null, respostas = [] as Resposta[] } = {}) {
+async function pagina({
+  cfg = REAL as object | null,
+  respostas = [] as Resposta[],
+  storage = armazem(),
+  aoPedir = () => {},
+  aoConfirmar = () => {},
+  pendurar = false,
+} = {}) {
   const nos: Record<string, any> = {};
-  const el = (id: string) => (nos[id] ??= {
-    textContent: '', className: '', title: '', value: '', style: {}, disabled: false,
-    hidden: id === 'ver-a-verificar',
+  const vistos = {
+    posts: 0, confirmacoes: 0, alertas: 0, navegou: 0, prevenidos: 0, prazo: 0, sinal: false, foco: '',
+  };
+  const documento: any = {
+    activeElement: null,
+    getElementById: (id: string) => el(id),
+    querySelector: (seletor: string) => {
+      if (seletor === 'nav a[data-secao="vendas"]') return { click: () => { vistos.navegou++; } };
+      if (seletor === 'section[data-secao="emissao-manual"] h1') return { focus: () => { vistos.foco = 'h1'; } };
+      return null;
+    },
+  };
+  const el = (id: string): any => (nos[id] ??= {
+    id, textContent: '', className: '', title: '', value: '', style: {}, disabled: false,
+    hidden: id === 'ver-a-verificar' || id === 'liberar-emissao',
     attrs: {} as Record<string, string>,
-    classList: { add() {}, remove() {} },
+    classes: new Set<string>(),
+    classList: { add: (c: string) => el(id).classes.add(c), remove: (c: string) => el(id).classes.delete(c) },
     setAttribute(nome: string, valor: string) { this.attrs[nome] = valor; },
     removeAttribute(nome: string) { delete this.attrs[nome]; },
     addEventListener(_tipo: string, ouvinte: () => void) { this.clicar = ouvinte; },
+    focus() { vistos.foco = id; },
   });
-  const vistos = { posts: 0, confirmacoes: 0, alertas: 0, navegou: 0, prevenidos: 0 };
+  const eventos: Record<string, (e: any) => void> = {};
+  const sinal = {};
   let enviar!: (e: object) => Promise<void>;
   const paginaAtual = new Function(
     'document', 'fetch', 'console', 'form', 'alert', 'confirm', 'FormData', 'brl', 'carregarResumo', 'filtroStatus', 'carregarPayload',
+    'localStorage', 'window', 'AbortSignal',
     'let paginaAtual = 3;\n' +
       trecho('// --- Config ---', '// --- Contadores') +
       trecho('let emissaoEmCurso', '// --- Init ---').replace("await import('/painel-payload.mjs')", 'await carregarPayload()') +
       'return () => paginaAtual;',
   )(
-    {
-      getElementById: el,
-      querySelector: (seletor: string) =>
-        seletor === 'nav a[data-secao="vendas"]' ? { click: () => { vistos.navegou++; } } : null,
-    },
-    async (url: string) => {
+    documento,
+    async (url: string, opcoes?: { signal?: unknown }) => {
       if (url === '/api/config') {
         if (!cfg) return new Promise(() => {});
         return { ok: true, json: async () => cfg };
       }
       assert.equal(url, '/api/emitir');
       vistos.posts++;
+      vistos.sinal = opcoes?.signal === sinal;
+      aoPedir();
+      if (pendurar) return new Promise(() => {});
       const resposta = respostas.shift()!;
       if (resposta === 'sem-rede') throw new TypeError('Failed to fetch');
+      if (resposta === 'prazo') throw new DOMException('signal timed out', 'TimeoutError');
       return {
         status: resposta.status,
         json: async () => {
@@ -63,32 +103,54 @@ async function pagina({ cfg = REAL as object | null, respostas = [] as Resposta[
     { error() {} },
     { addEventListener: (_tipo: string, ouvinte: typeof enviar) => { enviar = ouvinte; } },
     () => { vistos.alertas++; },
-    () => { vistos.confirmacoes++; return true; },
+    () => { vistos.confirmacoes++; aoConfirmar(); return true; },
     class { entries() { return [][Symbol.iterator](); } },
-    { format: String },
+    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }),
     () => {},
     el('filtro-status'),
-    async () => ({ montarPayloadFormulario: () => ({ vServ: 1, tomador: { xNome: 'Sintética' } }) }),
+    async () => ({
+      montarPayloadFormulario: () => ({ vServ: 100, tomador: { xNome: 'Sintética', CNPJ: '11444777000161' } }),
+    }),
+    storage,
+    { addEventListener: (tipo: string, ouvinte: (e: any) => void) => { eventos[tipo] = ouvinte; } },
+    { timeout: (ms: number) => { vistos.prazo = ms; return sinal; } },
   ) as () => number;
   await passo();
   /** requestSubmit(), clique e Enter chegam todos como este evento. */
   const submeter = () => enviar({ preventDefault: () => { vistos.prevenidos++; } });
-  return { el, vistos, submeter, paginaAtual, travado: () => el('btn-emitir').attrs['aria-disabled'] === 'true' };
+  /** Travado e solto exigem o atributo e a classe que o código usa. */
+  const travado = () => {
+    const btn = el('btn-emitir');
+    const attr = btn.attrs['aria-disabled'] === 'true';
+    assert.equal(btn.classes.has('travado'), attr, 'aria-disabled e classe divergem');
+    return attr;
+  };
+  return { el, vistos, submeter, paginaAtual, travado, eventos, documento, storage };
 }
 
 const CHAVE = '7'.repeat(50);
-const INCERTA =
+const AVISO =
   "Resultado desconhecido: a Nota pode ter sido emitida. Não emita de novo. Confira em Vendas, filtro 'A verificar', e concilie.\n\n" +
-  "Se não aparecer lá, olhe também 'Emitindo', 'Emitida' e 'Erro'. Lista vazia não prova que não há Nota: confirme no portal nacional antes de emitir outra.\n\n" +
-  'O botão Emitir fica travado até você recarregar a página.';
+  "Se não aparecer lá, olhe também 'Emitindo', 'Emitida' e 'Erro'. Lista vazia não prova que não há Nota: confirme no portal nacional antes de emitir outra.\n\n";
+const LIBERAR = "O botão Emitir fica travado. Depois de conferir, use 'Já conferi; liberar a emissão'.";
+const INCERTA = AVISO + LIBERAR;
+const SEM_GUARDAR = 'Este navegador não guardou a trava: ela não sobrevive a recarregar a página.';
+const MOTIVO_TRAVA =
+  "Travado: o resultado da última emissão é desconhecido. Confira em Vendas e use 'Já conferi; liberar a emissão'.";
+// Data passada: o prazo do pedido já acabou.
+const PENDENTE = JSON.stringify({ iniciadaEm: '2026-01-15T18:05:00.000Z', vServ: 100, tomador: 'Sintética', estado: 'incerta' });
+const TEXTO_PENDENTE =
+  'Última emissão manual (15/01/2026, 15:05, R$ 100,00, Sintética) teve resultado desconhecido. Confira em Vendas antes de emitir de novo.';
+const autorizada = { status: 200, corpo: { resultado: 'autorizada', autorizada: true, chaveAcesso: CHAVE } };
 
-test('autorizada: mostra a chave e solta o botão', async () => {
-  const p = await pagina({ respostas: [{ status: 200, corpo: { resultado: 'autorizada', autorizada: true, chaveAcesso: CHAVE } }] });
+test('autorizada: mostra a chave, solta o botão e apaga a trava guardada', async () => {
+  const p = await pagina({ respostas: [autorizada] });
   await p.submeter();
   assert.equal(p.el('resultado').textContent, 'NFS-e AUTORIZADA\n\nChave de acesso: ' + CHAVE);
   assert.equal(p.el('resultado').className, 'ok');
   assert.equal(p.travado(), false);
   assert.equal(p.el('ver-a-verificar').hidden, true);
+  assert.equal(guardado(p.storage), null);
 });
 
 test('rejeitada: códigos e mensagens, nenhuma Nota, e o botão volta a enviar', async () => {
@@ -104,6 +166,7 @@ test('rejeitada: códigos e mensagens, nenhuma Nota, e o botão volta a enviar',
   );
   assert.equal(p.el('resultado').className, 'erro');
   assert.equal(p.travado(), false);
+  assert.equal(guardado(p.storage), null);
   assert.equal(p.el('btn-emitir').textContent, 'Emitir NFS-e (produção real)');
   await p.submeter();
   assert.equal(p.vistos.posts, 2);
@@ -116,18 +179,23 @@ test('rejeitada sem código nem mensagem não deixa linha vazia', async () => {
 });
 
 test('pré-envio: o motivo do servidor, nada enviado à SEFIN, e o botão solto', async () => {
-  for (const status of [400, 403, 409]) {
+  for (const [status, dica] of [[400, ''], [403, ' Recarregue a página para renovar a sessão.'], [409, ''], [422, '']] as const) {
     const recusa = { status, corpo: { erro: 'Emissão real desabilitada.' } };
     const p = await pagina({ respostas: [recusa, recusa] });
     await p.submeter();
-    assert.equal(p.el('resultado').textContent, 'Emissão não realizada: Emissão real desabilitada.\n\nNada foi enviado à SEFIN.');
+    assert.equal(
+      p.el('resultado').textContent,
+      'Emissão não realizada: Emissão real desabilitada.\n\nNada foi enviado à SEFIN.' + dica,
+    );
     assert.equal(p.travado(), false, String(status));
+    assert.equal(guardado(p.storage), null, String(status));
     await p.submeter();
     assert.equal(p.vistos.posts, 2, String(status));
   }
 });
 
 test('incerta, em todas as formas: mesma mensagem, sem "NÃO AUTORIZADA", e um único pedido', async () => {
+  const rejeitada = { resultado: 'rejeitada', autorizada: false, chaveAcesso: null };
   const casos: Array<[string, Resposta, string]> = [
     ['200 incerta', { status: 200, corpo: { resultado: 'incerta', autorizada: false, chaveAcesso: null } }, ''],
     ['500 com motivo', { status: 500, corpo: { resultado: 'incerta', erro: 'Venda painel-x ficou para conferência.' } }, '\n\nVenda painel-x ficou para conferência.'],
@@ -138,8 +206,17 @@ test('incerta, em todas as formas: mesma mensagem, sem "NÃO AUTORIZADA", e um �
     ['resultado desconhecido em 4xx', { status: 409, corpo: { resultado: 'outro' } }, ''],
     ['corpo que não é JSON', { status: 200 }, ''],
     ['4xx que não é JSON', { status: 413 }, ''],
+    ['403 que não é JSON', { status: 403 }, ''],
     ['corpo JSON null', { status: 400, corpo: null }, ''],
     ['fetch rejeitado', 'sem-rede', ''],
+    ['prazo estourado', 'prazo', ''],
+    ['autorizada sem chave', { status: 200, corpo: { resultado: 'autorizada', autorizada: true } }, ''],
+    ['autorizada com chave curta', { status: 200, corpo: { resultado: 'autorizada', chaveAcesso: '7'.repeat(49) } }, ''],
+    ['autorizada com chave que não é texto', { status: 200, corpo: { resultado: 'autorizada', chaveAcesso: [CHAVE] } }, ''],
+    ['autorizada fora do 2xx', { status: 500, corpo: autorizada.corpo }, ''],
+    ['rejeitada com autorizada true', { status: 200, corpo: { ...rejeitada, autorizada: true } }, ''],
+    ['rejeitada com chave', { status: 200, corpo: { ...rejeitada, chaveAcesso: CHAVE } }, ''],
+    ['rejeitada fora do 2xx', { status: 502, corpo: rejeitada }, ''],
   ];
   for (const [nome, resposta, detalhe] of casos) {
     const p = await pagina({ respostas: [resposta] });
@@ -151,16 +228,193 @@ test('incerta, em todas as formas: mesma mensagem, sem "NÃO AUTORIZADA", e um �
     // aria-disabled, nunca disabled: o foco fica no botão.
     assert.equal(p.el('btn-emitir').disabled, false, nome);
     assert.equal(p.el('btn-emitir').textContent, 'Emitir NFS-e (produção real)', nome);
-    assert.equal(
-      p.el('emitir-motivo').textContent,
-      'Travado: o resultado da última emissão é desconhecido. Recarregue a página para liberar.',
-      nome,
-    );
+    assert.equal(p.el('trava-motivo').textContent, MOTIVO_TRAVA, nome);
     assert.equal(p.el('ver-a-verificar').hidden, false, nome);
+    assert.equal(p.el('liberar-emissao').hidden, false, nome);
+    assert.equal(guardado(p.storage).estado, 'incerta', nome);
     await p.submeter();
     await p.submeter();
     assert.deepEqual([p.vistos.posts, p.vistos.confirmacoes, p.vistos.prevenidos], [1, 1, 3], nome);
   }
+});
+
+test('a trava é guardada antes do pedido, só com o nome do Tomador, e o pedido tem prazo de 90 s', async () => {
+  const storage = armazem();
+  let noPedido: any;
+  const p = await pagina({ storage, respostas: [autorizada], aoPedir: () => { noPedido = guardado(storage); } });
+  await p.submeter();
+  assert.deepEqual(Object.keys(noPedido), ['iniciadaEm', 'vServ', 'tomador']);
+  assert.deepEqual([noPedido.vServ, noPedido.tomador], [100, 'Sintética']);
+  assert.match(noPedido.iniciadaEm, /^\d{4}-\d{2}-\d{2}T/);
+  assert.deepEqual([p.vistos.prazo, p.vistos.sinal], [90_000, true]);
+});
+
+test('recarregar com trava guardada mantém o botão travado até "Já conferi"', async () => {
+  for (const [nome, valor, texto] of [
+    ['incerta', PENDENTE, TEXTO_PENDENTE],
+    // Recarga com o pedido no ar: a chave ainda não foi marcada.
+    ['pendente', PENDENTE.replace(',"estado":"incerta"', ''), TEXTO_PENDENTE],
+    ['valor ilegível', '{', 'Última emissão manual teve resultado desconhecido. Confira em Vendas antes de emitir de novo.'],
+  ] as const) {
+    const p = await pagina({ storage: armazem(valor), respostas: [autorizada] });
+    assert.equal(p.el('resultado').textContent, texto, nome);
+    assert.equal(p.travado(), true, nome);
+    assert.equal(p.el('trava-motivo').textContent, MOTIVO_TRAVA, nome);
+    assert.deepEqual([p.el('ver-a-verificar').hidden, p.el('liberar-emissao').hidden], [false, false], nome);
+    await p.submeter();
+    assert.deepEqual([p.vistos.posts, p.vistos.confirmacoes], [0, 0], nome);
+
+    p.documento.activeElement = p.el('liberar-emissao');
+    p.el('liberar-emissao').clicar();
+    assert.equal(p.travado(), false, nome);
+    assert.equal(guardado(p.storage), null, nome);
+    assert.equal(p.el('resultado').textContent, 'Emissão liberada.', nome);
+    assert.equal(p.el('trava-motivo').textContent, '', nome);
+    assert.deepEqual([p.el('ver-a-verificar').hidden, p.el('liberar-emissao').hidden], [true, true], nome);
+    // O controle some: o foco vai ao botão Emitir, não ao body.
+    assert.equal(p.vistos.foco, 'btn-emitir', nome);
+    await p.submeter();
+    assert.equal(p.vistos.posts, 1, nome);
+  }
+});
+
+test('liberar com o Emitir desabilitado leva o foco ao título', async () => {
+  const p = await pagina({ cfg: { modoSimulacao: true, ambiente: 1 }, storage: armazem(PENDENTE) });
+  p.el('btn-emitir').disabled = true;
+  p.documento.activeElement = p.el('liberar-emissao');
+  p.el('liberar-emissao').clicar();
+  assert.equal(p.vistos.foco, 'h1');
+});
+
+test('outra aba trava junto e solta quando a chave é apagada', async () => {
+  const storage = armazem();
+  const outra = await pagina({ storage });
+  storage.dados.set(CHAVE_PENDENTE, PENDENTE);
+  outra.eventos['storage']!({ key: 'nfse-painel:das-aliquota:2026-11' });
+  assert.equal(outra.travado(), false);
+  outra.eventos['storage']!({ key: CHAVE_PENDENTE });
+  assert.equal(outra.travado(), true);
+  assert.equal(outra.el('resultado').textContent, TEXTO_PENDENTE);
+  storage.dados.delete(CHAVE_PENDENTE);
+  outra.eventos['storage']!({ key: CHAVE_PENDENTE });
+  assert.equal(outra.travado(), false);
+  // A outra aba pode ter emitido: o texto não pode ser o da liberação manual.
+  assert.equal(
+    outra.el('resultado').textContent,
+    'A emissão em outra aba terminou ou foi liberada. Confira em Vendas antes de emitir: pode já existir uma Nota.',
+  );
+});
+
+test('pedido ainda no prazo: diz que está em andamento e "Já conferi" não libera', async () => {
+  const iniciadaEm = new Date(Date.now() - 30_000).toISOString();
+  const storage = armazem(JSON.stringify({ iniciadaEm, vServ: 100, tomador: 'Sintética' }));
+  const p = await pagina({ storage });
+  assert.match(p.el('resultado').textContent, /^Emissão manual \(.*Sintética\) pode estar em andamento\./);
+  p.el('liberar-emissao').clicar();
+  assert.equal(p.travado(), true);
+  assert.equal(guardado(storage).iniciadaEm, iniciadaEm);
+  assert.equal(
+    p.el('resultado').textContent,
+    "A emissão ainda pode estar em andamento. Aguarde 90 segundos, confira em Vendas (também em 'Emitindo') e tente liberar de novo.",
+  );
+});
+
+test('resultado já marcado como incerto libera mesmo dentro do prazo', async () => {
+  const p = await pagina({ respostas: ['sem-rede'] });
+  await p.submeter();
+  p.el('liberar-emissao').clicar();
+  assert.equal(p.travado(), false);
+  assert.equal(guardado(p.storage), null);
+});
+
+test('evento de outra aba durante o próprio pedido é ignorado', async () => {
+  const storage = armazem();
+  const p = await pagina({ storage, pendurar: true });
+  void p.submeter();
+  await passo();
+  p.eventos['storage']!({ key: CHAVE_PENDENTE });
+  assert.equal(p.el('resultado').textContent, 'Enviando para a SEFIN Nacional...');
+  assert.equal(p.el('liberar-emissao').hidden, true);
+});
+
+test('uma das duas gravações basta para a trava sobreviver à recarga', async () => {
+  for (const falhaNa of [1, 2]) {
+    const storage = armazem();
+    const gravar = storage.setItem;
+    let n = 0;
+    storage.setItem = function (chave, valor) {
+      if (++n === falhaNa) throw new Error('QuotaExceededError');
+      gravar.call(this, chave, valor);
+    };
+    const p = await pagina({ storage, respostas: ['sem-rede'] });
+    await p.submeter();
+    assert.equal(p.el('resultado').textContent, INCERTA, String(falhaNa));
+    assert.notEqual(guardado(storage), null, String(falhaNa));
+  }
+});
+
+test('depois de liberar uma trava só em memória, a próxima volta a obedecer a outra aba', async () => {
+  const storage = armazem();
+  storage.falha = true;
+  const p = await pagina({ storage, respostas: ['sem-rede'] });
+  await p.submeter();
+  p.el('liberar-emissao').clicar();
+  storage.falha = false;
+  storage.dados.set(CHAVE_PENDENTE, PENDENTE);
+  p.eventos['storage']!({ key: CHAVE_PENDENTE });
+  storage.dados.delete(CHAVE_PENDENTE);
+  p.eventos['storage']!({ key: CHAVE_PENDENTE });
+  assert.equal(p.travado(), false);
+});
+
+test('chave apagada não limpa o resultado de uma aba que não estava travada', async () => {
+  const p = await pagina({ respostas: [autorizada] });
+  await p.submeter();
+  p.eventos['storage']!({ key: CHAVE_PENDENTE });
+  assert.equal(p.el('resultado').textContent, 'NFS-e AUTORIZADA\n\nChave de acesso: ' + CHAVE);
+});
+
+test('chave gravada por outra aba durante a confirmação impede o envio, mesmo sem o evento', async () => {
+  const storage = armazem();
+  const p = await pagina({ storage, aoConfirmar: () => { storage.dados.set(CHAVE_PENDENTE, PENDENTE); } });
+  await p.submeter();
+  assert.equal(p.vistos.posts, 0);
+  assert.equal(p.travado(), true);
+  assert.equal(p.el('resultado').textContent, TEXTO_PENDENTE);
+});
+
+test('resposta definitiva não apaga a trava de outro envio', async () => {
+  const storage = armazem();
+  const p = await pagina({ storage, respostas: [autorizada], aoPedir: () => { storage.dados.set(CHAVE_PENDENTE, PENDENTE); } });
+  await p.submeter();
+  assert.equal(storage.dados.get(CHAVE_PENDENTE), PENDENTE);
+});
+
+test('sem localStorage a trava fica na memória, avisa, e outra aba não a solta', async () => {
+  const storage = armazem();
+  storage.falha = true;
+  const p = await pagina({ storage, respostas: ['sem-rede'] });
+  await p.submeter();
+  assert.equal(p.el('resultado').textContent, AVISO + SEM_GUARDAR + ' ' + LIBERAR);
+  assert.equal(p.travado(), true);
+  storage.falha = false;
+  p.eventos['storage']!({ key: null });
+  assert.equal(p.travado(), true);
+  await p.submeter();
+  assert.equal(p.vistos.posts, 1);
+});
+
+test('sair com o pedido no ar pede confirmação; fora dele, não', async () => {
+  const p = await pagina({ pendurar: true });
+  const sair = () => {
+    let pediu = false;
+    p.eventos['beforeunload']!({ preventDefault: () => { pediu = true; } });
+    return pediu;
+  };
+  assert.equal(sair(), false);
+  void p.submeter();
+  await passo();
+  assert.equal(sair(), true);
 });
 
 test('o botão "A verificar" abre Vendas na primeira página, filtrada e sem busca', async () => {
@@ -172,8 +426,14 @@ test('o botão "A verificar" abre Vendas na primeira página, filtrada e sem bus
     [p.el('filtro-status').value, p.el('filtro-q').value, p.paginaAtual(), p.vistos.navegou],
     ['a_verificar', '', 1, 1],
   );
-  assert.match(html, /<button type="button" [^>]*id="ver-a-verificar" hidden>/);
   assert.match(html, /<option value="a_verificar">A verificar<\/option>/);
+});
+
+test('os dois controles da trava ficam dentro da região viva do resultado', () => {
+  const regiao = trecho('<div id="resultado-regiao" role="status">', '</div>');
+  assert.match(regiao, /<pre id="resultado"><\/pre>/);
+  assert.match(regiao, /<button type="button" [^>]*id="ver-a-verificar" hidden>/);
+  assert.match(regiao, /<button type="button" [^>]*id="liberar-emissao" hidden>Já conferi; liberar a emissão<\/button>/);
 });
 
 test('requestSubmit antes da configuração, em simulação ou em homologação não envia nem confirma', async () => {

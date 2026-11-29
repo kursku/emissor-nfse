@@ -111,6 +111,59 @@ test('rejeitada: descrição no topo da resposta também vira mensagem', async (
   assert.deepEqual(r.corpo['mensagensSefin'], ['Município não conveniado']);
 });
 
+test('rejeitada: exige prova da SEFIN, um código E#### ou A###, ou cStat diferente de 100', async () => {
+  const casos: Array<[object, string[] | undefined]> = [
+    [{ codigo: 'E0116' }, ['E0116']],
+    [{ erros: [{ codigo: 'A123' }] }, ['A123']],
+    [{ cStat: '204' }, undefined],
+    [{ response: { cStat: 539 } }, undefined],
+  ];
+  for (const [resposta, codigos] of casos) {
+    const r = await emitir({ emitirNfse: async () => resposta });
+    assert.deepEqual(
+      [r.corpo['resultado'], r.corpo['codigosSefin'], r.venda],
+      ['rejeitada', codigos, 'erro'],
+      JSON.stringify(resposta),
+    );
+  }
+});
+
+test('incerta: forma solta de erro, sem código, não libera Retry: a Venda vai para a_verificar', async () => {
+  for (const resposta of [
+    { error: 'socket hang up' },
+    { falha: true },
+    { cStat: '100', erros: ['instável'] },
+    // Código A### só vale no campo codigo: UUID e endereço não são prova.
+    { error: 'x', requestId: '550e8400-e29b-41d4-a716-446655440000' },
+    { error: 'x', requestId: '550E8400-E29B-41D4-A716-446655440000' },
+    { falha: true, complemento: 'Bloco A101' },
+  ]) {
+    assert.deepEqual(await emitir({ emitirNfse: async () => resposta }), {
+      status: 200,
+      corpo: { resultado: 'incerta', autorizada: false, chaveAcesso: null },
+      venda: 'a_verificar',
+    }, JSON.stringify(resposta));
+  }
+});
+
+test('incerta: o motivo gravado da recusa sem prova não fala em autorização', async () => {
+  const motivos: string[] = [];
+  await emitir({
+    emitirNfse: async () => ({ error: 'socket hang up' }),
+    marcarTentativaAveriguar: (_id, motivo) => { motivos.push(motivo); },
+  });
+  assert.deepEqual(motivos, ['Resposta com erro sem código SEFIN; conciliação manual necessária.']);
+});
+
+test('rejeitada: Id de DPS e Chave dentro da mensagem saem mascarados', async () => {
+  const idDps = '1234567890'.repeat(4) + '12345';
+  const chave = '9876543210'.repeat(5);
+  const r = await emitir({
+    emitirNfse: async () => ({ erros: [{ codigo: 'E0014', descricao: `DPS ${idDps} repete a chave ${chave}.` }] }),
+  });
+  assert.deepEqual(r.corpo['mensagensSefin'], ['DPS 123...45 repete a chave 987...10.']);
+});
+
 test('incerta: sem chave e sem rejeição, a Venda vai para a_verificar', async () => {
   assert.deepEqual(await emitir({ emitirNfse: async () => ({}) }), {
     status: 200,
@@ -159,10 +212,27 @@ test('incerta: conflito ao gravar a Nota autorizada mantém 409, mas não é rec
   });
 });
 
-test('incerta: 502 de falha antes do envio segue como os demais 502', async () => {
-  // Ver a pergunta aberta no PR do ticket #19: o brief classifica todo 500/502 como incerta.
-  const r = await emitir({ emitirNfse: async () => { throw new ErroAntesDoEnvio('Falha antes do envio.'); } });
-  assert.deepEqual([r.status, r.corpo['resultado'], r.venda], [502, 'incerta', 'erro']);
+test('pré-envio: falha certa antes do envio responde 422 com o motivo, sem resultado', async () => {
+  const lancar = (mensagem: string) => () => { throw new Error(mensagem); };
+  const casos: Array<[PainelDependencies, string, string | undefined]> = [
+    [{ emitirNfse: async () => { throw new ErroAntesDoEnvio('Certificado ausente.'); } }, 'Certificado ausente.', 'erro'],
+    [{ criarEReservarEmissao: lancar('disco cheio') }, 'disco cheio', undefined],
+    [{ exigirBundlePatchado: lancar('Bundle sem o patch.') }, 'Bundle sem o patch.', undefined],
+    [{ ambiente: 1, agora: new Date('2026-11-30T12:00:00Z') }, 'NFSE_AMBIENTE=1 recusado', undefined],
+  ];
+  for (const [deps, motivo, venda] of casos) {
+    const r = await emitir(deps);
+    assert.deepEqual([r.status, Object.keys(r.corpo), r.venda], [422, ['erro'], venda], motivo);
+    assert.ok(String(r.corpo['erro']).startsWith(motivo), String(r.corpo['erro']));
+  }
+});
+
+test('incerta: falha antes do envio cuja transição não foi gravada continua 500', async () => {
+  const r = await emitir({
+    emitirNfse: async () => { throw new ErroAntesDoEnvio('Certificado ausente.'); },
+    marcarTentativaRejeitada: () => { throw new Error('banco indisponível'); },
+  });
+  assert.deepEqual([r.status, r.corpo['resultado'], r.venda], [500, 'incerta', 'emitindo']);
 });
 
 test('pré-envio: 400 e 409 não levam resultado', async () => {

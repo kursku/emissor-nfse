@@ -262,6 +262,16 @@ function extrairCodigosSefin(valor: unknown): string[] {
   return [...new Set(textoDiagnostico(valor).match(/\b[EA]\d{3,4}\b/gi) ?? [])];
 }
 
+// cStat numérico diferente de 100, em qualquer nível, é a SEFIN respondendo.
+function temCStatDeRejeicao(valor: unknown): boolean {
+  let achou = false;
+  textoDiagnostico(valor).replace(/"cstat"\s*:\s*"?\s*(\d+)/gi, (trecho, cStat: string) => {
+    if (cStat !== '100') achou = true;
+    return trecho;
+  });
+  return achou;
+}
+
 // --- Mascara CPF/CNPJ: 3 primeiros + 2 ultimos digitos — ver mascara.ts ---
 
 // --- App ---
@@ -780,23 +790,37 @@ app.post('/api/emitir', async (req, res) => {
         chave = null;
       }
     }
+    // A classificação da resposta também chama { error } solto de rejeição. Só código ou cStat
+    // provam que a SEFIN recusou. A### só vale no campo codigo: em texto livre casa com UUID e endereço.
+    const codigosDaRejeicao = decisao.estado === 'rejeitada'
+      ? [...new Set([
+          ...decisao.codigos,
+          ...Array.from(textoDiagnostico(resultado).matchAll(/"codigo"\s*:\s*"\s*(A\d{3})\s*"/gi), (achado) => achado[1]!.toUpperCase()),
+        ])]
+      : [];
+    const recusaProvada = decisao.estado === 'rejeitada'
+      && (codigosDaRejeicao.length > 0 || temCStatDeRejeicao(resultado));
     const codigosSefin = decisao.estado === 'rejeitada'
-      ? decisao.codigos
+      ? codigosDaRejeicao
       : extrairCodigosSefin(resultado);
     if (decisao.estado === 'autorizada' && decisao.codigos.length > 0) {
       console.warn('[server] Avisos SEFIN (nota autorizada): ' + decisao.codigos.join(', '));
     }
     // A página decide pela classe: autorizada === false não diz se uma Nota pode existir.
-    const classe = chave ? 'autorizada' : decisao.estado === 'rejeitada' ? 'rejeitada' : 'incerta';
+    const classe = chave ? 'autorizada' : recusaProvada ? 'rejeitada' : 'incerta';
     let mensagensSefin: string[] = [];
     if (!chave) {
-      if (decisao.estado === 'rejeitada') {
+      // Sem prova de recusa a Venda vai para a_verificar: rejeitada liberaria Retry e outra Nota.
+      if (recusaProvada && decisao.estado === 'rejeitada') {
         try { marcarRejeitada(venda.id_venda, decisao.mensagem); } catch (secundario: unknown) {
           console.error(`[server] Falha ao marcar rejeição: ${textoErroSefin(secundario) || 'erro não detalhado'}`);
           falhaAoGravarTransicao = true;
         }
       } else {
-        try { marcarAveriguar(venda.id_venda, erroChave ?? MENSAGEM_CHAVE_A_VERIFICAR); } catch (secundario: unknown) {
+        const motivo = erroChave ?? (decisao.estado === 'rejeitada'
+          ? 'Resposta com erro sem código SEFIN; conciliação manual necessária.'
+          : MENSAGEM_CHAVE_A_VERIFICAR);
+        try { marcarAveriguar(venda.id_venda, motivo); } catch (secundario: unknown) {
           console.error(`[server] Falha ao marcar conciliação: ${textoErroSefin(secundario) || 'erro não detalhado'}`);
           falhaAoGravarTransicao = true;
         }
@@ -809,7 +833,9 @@ app.post('/api/emitir', async (req, res) => {
         mensagensSefin = [...new Set([
           diagnostico?.descricao,
           ...extrairItensRaw(resultado).filter((item) => item.tipo === 'erro').map((item) => item.descricao),
-        ].filter((texto) => texto !== undefined))];
+        ].filter((texto) => texto !== undefined))]
+          // Id da DPS e Chave citados no texto: mesmo corte dos documentos.
+          .map((texto) => texto.replace(/\d{15,}/g, (numero) => mascaraDoc(numero)));
       }
       console.error('[server] Resposta SEFIN:\n' + textoDiagnosticoSefin(
         diagnostico ?? { nDPS: input.nDPS },
@@ -863,6 +889,11 @@ app.post('/api/emitir', async (req, res) => {
       return;
     }
     console.error('[server] Erro na emissao:\n' + mascararDocumentos(textoErro));
+    // Sem Venda reservada, ou com erro marcado como anterior ao envio, nada chegou à SEFIN.
+    if (!idVendaEmissao || ehErroAntesDoEnvio(err)) {
+      res.status(422).json({ erro: textoErroSefin(err) || 'Falha antes do envio' });
+      return;
+    }
     const codigosSefin = [...new Set([
       ...(diagnosticoSefin?.codigo?.match(/\b[EA]\d{3,4}\b/gi) ?? []),
       ...extrairCodigosSefin(textoErro),
