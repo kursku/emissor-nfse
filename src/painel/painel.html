@@ -5,17 +5,19 @@
 <title>Painel NFS-e</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; height: 100vh; display: flex; flex-direction: column; background: #f6f7f9; color: #1a1a2e; }
-  h1 { font-size: 1.1rem; margin: 0 0 1rem; padding: 0 .75rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 1rem; }
+  .marca { font-size: 1.1rem; font-weight: 700; margin: 0 0 1rem; padding: 0 .75rem; }
   h2 { font-size: 1.05rem; margin: 1.2rem 0 .5rem; border-bottom: 1px solid #d0d4dc; padding-bottom: .3rem; }
   .aviso { background: #fff3cd; border: 1px solid #ffc107; border-radius: 6px; padding: .6rem .9rem; font-size: .9rem; margin-bottom: 1rem; }
   /* Moldura: faixa de ambiente fixa, menu lateral e conteudo com rolagem propria */
   .faixa-ambiente { background: #fff3cd; border-bottom: 2px solid #e67e22; color: #7c2d12; padding: .55rem 1rem; font-weight: 700; text-align: center; font-size: .95rem; }
+  .faixa-ambiente.real { background: #991b1b; border-bottom-color: #450a0a; color: #fff; }
   .casca { flex: 1; min-height: 0; display: flex; }
   nav { box-sizing: border-box; flex: 0 0 208px;background: #171a2b; color: #fff; padding: 1.2rem .75rem; display: flex; flex-direction: column; gap: .25rem; overflow-y: auto; }
-  nav a { color: #c5c8dc; text-decoration: none; padding: .6rem .75rem; border-radius: 6px; font-size: .95rem; }
+  nav a { display: block; color: #c5c8dc; text-decoration: none; padding: .6rem .75rem; border-radius: 6px; font-size: .95rem; }
   nav a:hover { background: #262a42; color: #fff; }
   nav a[aria-current] { background: #4338ca; color: #fff; font-weight: 600; }
-  main { flex: 1; min-width: 0; overflow: auto; padding: 1.5rem; }
+  main { position: relative; flex: 1; min-width: 0; overflow: auto; padding: 1.5rem; }
   .conteudo { max-width: 960px; margin: 0 auto; }
   .painel-secao { background: #fff; border: 1px solid #c6cad2; border-radius: 8px; padding: 1rem; }
   .vazio { padding: 2.5rem 1rem; text-align: center; color: #555; }
@@ -27,16 +29,16 @@
   button, select { min-height: 24px; min-width: 24px; }
   /* Fechamento */
   .fech-topo { display: flex; justify-content: space-between; align-items: center; gap: .8rem; flex-wrap: wrap; border-bottom: 1px solid #d0d4dc; padding-bottom: .5rem; }
-  .fech-topo h2 { border: 0; margin: 0; padding: 0; }
+  .fech-topo h1 { margin: 0; }
   .fech-mes { display: flex; gap: .4rem; align-items: center; }
   .fech-mes[hidden] { display: none; }
-  .fech-mes button, .fech-mes select { padding: .35rem .7rem; border: 1px solid #c6cad2; border-radius: 5px; background: #fff; font-size: .95rem; cursor: pointer; }
-  .fech-mes button:disabled { color: #aaa; background: #f1f5f9; cursor: default; }
+  .fech-mes button, .fech-mes select { padding: .35rem .7rem; border: 1px solid #767b86; border-radius: 5px; background: #fff; font-size: .95rem; cursor: pointer; }
+  .fech-mes button:disabled { color: #5f6672; background: #f1f5f9; cursor: default; }
   .fech-mes select { min-width: 190px; font-weight: 600; }
   .fech-total { font-size: 2.4rem; font-weight: 700; margin-top: 1rem; font-variant-numeric: tabular-nums; }
   .fech-quantidade { color: #555; margin-bottom: 1rem; }
   .das { border: 1px solid #c6cad2; border-radius: 8px; padding: .8rem; margin-bottom: 1rem; font-variant-numeric: tabular-nums; }
-  .das h3 { margin: 0; font-size: .95rem; }
+  .das h2 { border: 0; margin: 0; padding: 0; font-size: .95rem; }
   .das input { margin-top: .3rem; }
   .das-motivo { display: block; margin-top: .2rem; font-size: .8rem; color: #991b1b; }
   .das [aria-invalid="true"] { border: 2px solid #991b1b; }
@@ -45,6 +47,8 @@
   .das-resultado[data-veredito="confere"]::before { content: '\2713  ' / ''; }
   .das-resultado[data-veredito="diverge"] { color: #991b1b; }
   .das-resultado[data-veredito="diverge"]::before { content: '\2715  ' / ''; }
+  .das-resultado[data-incompleto="1"] { border: 2px solid #b45309; border-radius: 6px; background: #fef3c7; color: #78350f; padding: .5rem .7rem; }
+  .das-resultado[data-incompleto="1"]::before { content: 'Sem veredito' / ''; display: block; text-transform: uppercase; font-size: .8rem; }
   .das-lida { margin: 0 0 .4rem; font-size: .85rem; }
   .das-lida:empty { display: none; }
   .das-condicao { margin: 0; font-size: .8rem; color: #555; }
@@ -63,6 +67,7 @@
   .detalhe-nota dt { color: #555; }
   .detalhe-nota dd { margin: 0; }
   #fech-alerta p { margin: 0; }
+  #fech-orfas-titulo { font-weight: 700; }
   #fech-alerta p:empty { display: none; }
   #fech-alerta-texto:not(:empty) + #fech-orfas:not([hidden]) { margin-top: .6rem; }
   #fech-orfas ul { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
@@ -70,7 +75,7 @@
   #fech-orfas li [role="status"]:not(:empty) { margin-top: .5rem; }
   #fech-orfas-mais { margin-top: .6rem; }
   .detalhe-nota button, .detalhe-nota a, #fech-orfas button, #fech-orfas a { padding: .2rem .6rem; border: 1px solid #c6cad2; border-radius: 4px; background: #fff; font: inherit; color: #1a1a2e; text-decoration: none; cursor: pointer; }
-  .detalhe-nota button:disabled { color: #767676; background: #f1f5f9; cursor: default; }
+  .detalhe-nota button:disabled { color: #5f6672; background: #f1f5f9; cursor: default; }
   .detalhe-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
   .detalhe-nota [role="status"]:not(:empty) { margin-top: .5rem; }
   /* Contadores */
@@ -93,7 +98,7 @@
   .cnt-total { background: #f1f5f9; border-color: #94a3b8; }
   /* Filtros */
   .filtros { display: flex; gap: .6rem; margin-bottom: .8rem; flex-wrap: wrap; align-items: flex-end; }
-  .filtros input, .filtros select { padding: .4rem .6rem; border: 1px solid #c6cad2; border-radius: 5px; font-size: .9rem; }
+  .filtros input, .filtros select { padding: .4rem .6rem; border: 1px solid #767b86; border-radius: 5px; font-size: .9rem; }
   .filtros input[type=text] { min-width: 180px; }
   .filtros button { padding: .4rem .9rem; border: 1px solid #c6cad2; border-radius: 5px; background: #e9eaf0; cursor: pointer; font-size: .9rem; }
   /* Tabela */
@@ -104,6 +109,7 @@
   /* So a tabela rola na horizontal; produto, nome e erro podem quebrar no meio da palavra */
   #tabela-container { overflow-x: auto; }
   #tabela-body td:nth-child(2), #tabela-body td:nth-child(3), #tabela-body td:nth-child(7) { overflow-wrap: anywhere; }
+  #tabela-body td:nth-child(1), #tabela-body td:nth-child(5) { white-space: nowrap; }
   .badge { display: inline-block; padding: .15rem .5rem; border-radius: 9999px; font-size: .75rem; font-weight: 600; }
   .s-simulada { background: #e0f2fe; color: #0369a1; }
   .s-pronta { background: #dcfce7; color: #166534; }
@@ -115,21 +121,27 @@
   .s-pronta_sem_endereco { background: #ffedd5; color: #9a3412; }
   .s-aguardando_garantia { background: #fef3c7; color: #78350f; }
   .s-excecao { background: #fce7f3; color: #831843; }
-  .erro-inline { font-size: .75rem; color: #991b1b; white-space: pre-wrap; max-width: 200px; word-break: break-word; }
+  .erro-inline { font-size: .75rem; color: #991b1b; white-space: pre-wrap; min-width: 160px; max-width: 200px; word-break: break-word; }
   .paginacao { display: flex; gap: .4rem; margin-top: .8rem; align-items: center; font-size: .9rem; }
   .paginacao button { padding: .3rem .7rem; border: 1px solid #c6cad2; border-radius: 4px; background: #e9eaf0; cursor: pointer; }
-  .paginacao button:disabled { background: #f1f5f9; color: #aaa; cursor: default; }
+  .paginacao button:disabled { background: #f1f5f9; color: #5f6672; cursor: default; }
   .paginacao .info { color: #555; }
-  /* Acoes */
+  /* Ações */
   .acao-box { display: flex; flex-direction: column; gap: .5rem; margin-bottom: 1rem; padding: .8rem; background: #f8f9fc; border: 1px solid #d0d4dc; border-radius: 8px; }
   .acao-box .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-  .acao-box input[type=text] { flex: 1; min-width: 260px; padding: .4rem .6rem; border: 1px solid #c6cad2; border-radius: 5px; font-size: .9rem; }
+  .acao-box input[type=text] { flex: 1; min-width: 260px; }
+  .acao-box input { padding: .4rem .6rem; border: 1px solid #767b86; border-radius: 5px; font-size: .9rem; }
+  .acao-box label { margin: 0; }
+  .acao-box .titulo { margin: 0; font-size: .85rem; font-weight: 600; color: #444; }
   .btn-acao { padding: .5rem 1.1rem; border: 0; border-radius: 6px; cursor: pointer; font-size: .9rem; font-weight: 600; color: #fff; }
   .btn-importar { background: #2563eb; }
-  .btn-importar:disabled { background: #93c5fd; cursor: wait; }
+  .btn-importar[aria-disabled="true"] { background: #475569; cursor: wait; }
   .btn-simular { background: #15803d; }
-  .btn-simular:disabled { background: #86efac; cursor: wait; }
-  .acao-resultado { font-size: .82rem; font-family: ui-monospace, monospace; white-space: pre-wrap; background: #fff; border: 1px solid #d0d4dc; border-radius: 6px; padding: .6rem .8rem; max-height: 180px; overflow-y: auto; display: none; }
+  .btn-simular[aria-disabled="true"] { background: #475569; cursor: wait; }
+  .acao-resultado { font-size: .82rem; font-family: ui-monospace, monospace; white-space: pre-wrap; background: #fff; border: 1px solid #d0d4dc; border-radius: 6px; padding: .6rem .8rem; max-height: 180px; overflow-y: auto; }
+  .acao-resultado:empty, #resultado:empty { margin: 0; padding: 0; border: 0; }
+  /* Fora do fluxo, o vazio não soma o espaçamento da caixa */
+  .acao-resultado:empty { position: absolute; }
   .acao-resultado.ok { border-color: #4ade80; background: #f0fdf4; }
   .acao-resultado.erro { border-color: #f87171; background: #fef2f2; }
   .btn-retry { padding: .2rem .6rem; font-size: .75rem; border: 1px solid #f87171; border-radius: 4px; background: #fee2e2; color: #991b1b; cursor: pointer; }
@@ -137,15 +149,21 @@
   /* Formulario */
   fieldset { border: 1px solid #d0d4dc; border-radius: 8px; margin: 1rem 0; background: #fff; }
   legend { font-weight: 600; padding: 0 .4rem; }
-  label { display: block; font-size: .8rem; margin-top: .6rem; color: #555; }
-  input, textarea { width: 100%; box-sizing: border-box; padding: .45rem; border: 1px solid #c6cad2; border-radius: 5px; font-size: .95rem; }
+  label, .rotulo { display: block; font-size: .8rem; margin-top: .6rem; color: #555; }
+  input, textarea { width: 100%; box-sizing: border-box; padding: .45rem; border: 1px solid #767b86; border-radius: 5px; font-size: .95rem; }
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
   .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: .8rem; }
   .btn-emitir { margin-top: 1rem; width: 100%; padding: .8rem; font-size: 1.05rem; font-weight: 600; color: #fff; background: #c0392b; border: 0; border-radius: 8px; cursor: pointer; }
-  .btn-emitir:disabled { background: #999; cursor: wait; }
-  #resultado { margin-top: 1rem; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .8rem; background: #fff; border-radius: 8px; padding: 1rem; border: 1px solid #d0d4dc; display: none; }
+  .btn-emitir:disabled { background: #5f6672; cursor: not-allowed; }
+  .btn-emitir[aria-disabled="true"] { background: #5f6672; cursor: wait; }
+  #emitir-motivo { margin: .5rem 0 0; font-size: .85rem; color: #555; }
+  #resultado { margin-top: 1rem; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .8rem; background: #fff; border-radius: 8px; padding: 1rem; border: 1px solid #d0d4dc; }
   #resultado.ok { border-color: #2e7d32; background: #e8f5e9; }
   #resultado.erro { border-color: #c0392b; background: #fdecea; }
+  /* Região viva fica sempre na árvore: vazia, não ocupa espaço */
+  #resumo-falha:empty { margin: 0; padding: 0; border: 0; }
+  #vendas-aviso:not(:empty) { padding: 1.5rem; text-align: center; color: #555; font-size: .85rem; }
+  #vendas-aviso.falha { color: #991b1b; }
   #iss { font-size: .85rem; color: #555; margin-top: .3rem; }
 </style>
 </head>
@@ -154,19 +172,18 @@
 
 <div class="casca">
 <nav aria-label="Seções">
-  <h1>Painel NFS-e</h1>
+  <div class="marca">Painel NFS-e</div>
   <a href="?secao=fechamento" data-secao="fechamento">Fechamento</a>
-  <a href="?secao=vendas" data-secao="vendas">Vendas<span class="atencao" id="atencao" aria-hidden="true" hidden></span><span class="so-leitor" id="atencao-texto"></span></a>
+  <div role="status" id="atencao-regiao"><a href="?secao=vendas" data-secao="vendas">Vendas<span class="atencao" id="atencao" aria-hidden="true" hidden></span><span class="so-leitor" id="atencao-texto"></span></a></div>
   <a href="?secao=emissao-manual" data-secao="emissao-manual">Emissão manual</a>
 </nav>
 
 <main>
 <div class="conteudo">
-<div id="aviso-prod" class="aviso" style="display:none">Aliquota vigente: ISS 5% (desde 2026-05-20). Competencia = data de hoje.</div>
 
 <section class="painel-secao" data-secao="fechamento" aria-label="Fechamento" hidden>
   <div class="fech-topo">
-    <h2>Fechamento</h2>
+    <h1 id="fech-titulo" tabindex="-1">Fechamento</h1>
     <div class="fech-mes" id="fech-mes" hidden>
       <button type="button" id="fech-anterior" aria-label="Competência anterior" title="Competência anterior ( [ )">&lsaquo;</button>
       <select id="fech-competencia" aria-label="Competência"></select>
@@ -188,7 +205,7 @@
       </div>
     </div>
     <section class="das" aria-labelledby="das-titulo">
-      <h3 id="das-titulo">Conferência do DAS (estimativa)</h3>
+      <h2 id="das-titulo">Conferência do DAS (estimativa)</h2>
       <div class="row2">
         <div>
           <label for="das-aliquota">Alíquota efetiva da guia deste mês (%)</label>
@@ -212,6 +229,7 @@
     <div id="fech-livro">
     <div class="fech-tabela">
       <table class="razao">
+        <caption class="so-leitor">Notas da competência</caption>
         <thead>
           <tr><th class="valor">Nº</th><th>Emissão</th><th>Tomador</th><th>CPF/CNPJ</th><th class="valor">Valor</th></tr>
         </thead>
@@ -227,7 +245,10 @@
 <!-- SECAO: VENDAS -->
 <section class="painel-secao" data-secao="vendas" aria-label="Vendas" hidden>
 
+  <h1 tabindex="-1">Vendas</h1>
   <h2>Resumo</h2>
+  <p style="margin:0 0 .6rem;font-size:.8rem;color:#555">O número no menu soma: a verificar, erros, exceção, pendente de cadastro, sem endereço e emissões paradas há mais de 15 minutos.</p>
+  <div class="aviso" id="resumo-falha" role="status"></div>
   <div class="contadores" id="contadores" role="group" aria-label="Filtrar vendas por status">
     <button type="button" class="contador cnt-total" data-status="" aria-pressed="true"><span class="label">Total</span><span class="num" id="cnt-total">--</span></button>
     <button type="button" class="contador cnt-simulada" data-status="simulada" aria-pressed="false"><span class="label">Simuladas</span><span class="num" id="cnt-simulada">--</span></button>
@@ -239,35 +260,35 @@
     <button type="button" class="contador cnt-pendente_cadastro" data-status="pendente_cadastro" aria-pressed="false"><span class="label">Pend. Cadastro</span><span class="num" id="cnt-pendente_cadastro">--</span></button>
     <button type="button" class="contador cnt-pronta_sem_endereco" data-status="pronta_sem_endereco" aria-pressed="false"><span class="label">Sem endereço</span><span class="num" id="cnt-pronta_sem_endereco">--</span></button>
     <button type="button" class="contador cnt-aguardando_garantia" data-status="aguardando_garantia" aria-pressed="false"><span class="label">Aguard. Garantia</span><span class="num" id="cnt-aguardando_garantia">--</span></button>
-    <button type="button" class="contador cnt-excecao" data-status="excecao" aria-pressed="false"><span class="label">Excecao</span><span class="num" id="cnt-excecao">--</span></button>
+    <button type="button" class="contador cnt-excecao" data-status="excecao" aria-pressed="false"><span class="label">Exceção</span><span class="num" id="cnt-excecao">--</span></button>
   </div>
 
-  <h2>Acoes</h2>
+  <h2>Ações</h2>
 
   <div class="acao-box">
-    <div style="font-size:.85rem;font-weight:600;color:#444">Importar relatorio Lastlink (xlsx)</div>
+    <label for="importar-path" class="titulo">Importar relatório Lastlink (xlsx)</label>
     <div class="row">
       <input type="text" id="importar-path" value="" placeholder="C:\projeto\importacoes\sales_list.xlsx">
       <button class="btn-acao btn-importar" id="btn-importar" onclick="doImportar()">Importar</button>
     </div>
-    <pre class="acao-resultado" id="res-importar"></pre>
+    <pre class="acao-resultado" id="res-importar" role="status"></pre>
   </div>
 
   <div class="acao-box">
-    <div style="font-size:.85rem;font-weight:600;color:#444">Simular fila (modo simulacao -- sem envio a SEFIN)</div>
+    <div class="titulo">Simular fila (modo simulação, sem envio à SEFIN)</div>
     <div class="row">
-      <span style="font-size:.85rem;color:#555">Limite (vazio = todas):</span>
+      <label for="simular-limite" style="font-size:.85rem">Limite (vazio = todas):</label>
       <input type="number" id="simular-limite" min="1" style="width:80px" placeholder="todas">
       <button id="btn-simular" class="btn-acao btn-simular" onclick="doSimular()">Simular prontas</button>
     </div>
-    <pre class="acao-resultado" id="res-simular"></pre>
+    <pre class="acao-resultado" id="res-simular" role="status"></pre>
   </div>
 
-  <h2>Vendas</h2>
+  <h2 id="tabela-titulo" tabindex="-1">Lista de vendas</h2>
 
   <div class="filtros">
     <div>
-      <label style="margin:0;font-size:.78rem">Status</label>
+      <label for="filtro-status" style="margin:0;font-size:.78rem">Status</label>
       <select id="filtro-status" onchange="carregarVendas(1)">
         <option value="">-- todos --</option>
         <option value="simulada">Simulada</option>
@@ -279,11 +300,11 @@
         <option value="pendente_cadastro">Pendente cadastro</option>
         <option value="pronta_sem_endereco">Sem endereço</option>
         <option value="aguardando_garantia">Aguardando garantia</option>
-        <option value="excecao">Excecao</option>
+        <option value="excecao">Exceção</option>
       </select>
     </div>
     <div>
-      <label style="margin:0;font-size:.78rem">Busca (nome/email)</label>
+      <label for="filtro-q" style="margin:0;font-size:.78rem">Busca (nome/e-mail)</label>
       <input type="text" id="filtro-q" placeholder="Buscar..." oninput="clearTimeout(window._qt);window._qt=setTimeout(()=>carregarVendas(1),300)">
     </div>
     <button onclick="carregarResumo(); carregarVendas(1)">Atualizar</button>
@@ -291,6 +312,7 @@
 
   <div id="tabela-container">
     <table>
+      <caption class="so-leitor">Vendas da fila</caption>
       <thead>
         <tr>
           <th>Data</th>
@@ -299,17 +321,16 @@
           <th>CPF/CNPJ</th>
           <th>Valor</th>
           <th>Status</th>
-          <th>Erro / Acao</th>
+          <th>Erro / Ação</th>
         </tr>
       </thead>
-      <tbody id="tabela-body">
-        <tr><td colspan="7" style="text-align:center;color:#666;padding:1.5rem">Carregando...</td></tr>
-      </tbody>
+      <tbody id="tabela-body"></tbody>
     </table>
+    <div id="vendas-aviso" role="status">Carregando...</div>
     <div class="paginacao">
       <button id="pg-prev" onclick="mudarPagina(-1)" disabled>Anterior</button>
-      <span class="info" id="pg-info"></span>
-      <button id="pg-next" onclick="mudarPagina(1)" disabled>Proxima</button>
+      <span class="info" id="pg-info" role="status"></span>
+      <button id="pg-next" onclick="mudarPagina(1)" disabled>Próxima</button>
     </div>
   </div>
 
@@ -317,57 +338,60 @@
 
 <!-- SECAO: EMISSAO MANUAL -->
 <section class="painel-secao" data-secao="emissao-manual" aria-label="Emissão manual" hidden>
-  <div id="aviso-manual" class="aviso" style="margin-bottom:1rem">Cada clique em "Emitir" gera um documento fiscal de verdade na SEFIN Nacional.</div>
+  <h1 tabindex="-1">Emissão manual</h1>
+  <div id="aviso-prod" class="aviso" style="display:none">Alíquota vigente: ISS 5% (desde 2026-05-20). Competência = data de hoje.</div>
+  <div id="aviso-manual" class="aviso" style="margin-bottom:1rem">Só com emissão real em PRODUÇÃO cada clique em "Emitir" gera um documento fiscal de verdade na SEFIN Nacional. A faixa no topo mostra o modo atual.</div>
 
   <form id="form">
     <fieldset>
       <legend>DPS</legend>
       <div class="row3">
-        <div><label>nDPS</label><div>Atribuido pelo servidor</div></div>
-        <div><label>Valor do servico (R$)</label><input name="vServ" type="number" step="0.01" min="0.01" required></div>
-        <div><label>ISS estimado (5%)</label><div id="iss">--</div></div>
+        <div><div class="rotulo">nDPS</div><div>Atribuído pelo servidor</div></div>
+        <div><label for="f-vServ">Valor do serviço (R$)</label><input id="f-vServ" name="vServ" type="number" step="0.01" min="0.01" required></div>
+        <div><div class="rotulo">ISS estimado (5%)</div><div id="iss">--</div></div>
       </div>
     </fieldset>
 
     <fieldset>
       <legend>Tomador</legend>
       <div class="row2">
-        <div><label>CPF/CNPJ (so digitos)</label><input name="documento" pattern="(?:\d{11}|\d{14})" maxlength="14" inputmode="numeric" required></div>
-        <div><label>Razao social</label><input name="xNome" required></div>
+        <div><label for="f-documento">CPF/CNPJ (só dígitos)</label><input id="f-documento" name="documento" pattern="(?:\d{11}|\d{14})" maxlength="14" inputmode="numeric" required></div>
+        <div><label for="f-xNome">Razão social</label><input id="f-xNome" name="xNome" required></div>
       </div>
       <div class="row3">
-        <div><label>Cod. municipio IBGE</label><input name="cMun" pattern="\d{7}" required></div>
-        <div><label>CEP (so digitos)</label><input name="CEP" pattern="\d{8}" required></div>
-        <div><label>Bairro</label><input name="xBairro" required></div>
+        <div><label for="f-cMun">Cód. município IBGE</label><input id="f-cMun" name="cMun" pattern="\d{7}" required></div>
+        <div><label for="f-CEP">CEP (só dígitos)</label><input id="f-CEP" name="CEP" pattern="\d{8}" required></div>
+        <div><label for="f-xBairro">Bairro</label><input id="f-xBairro" name="xBairro" required></div>
       </div>
       <div class="row3">
-        <div><label>Logradouro</label><input name="xLgr" required></div>
-        <div><label>Numero</label><input name="nro" required></div>
-        <div><label>Complemento</label><input name="xCpl"></div>
+        <div><label for="f-xLgr">Logradouro</label><input id="f-xLgr" name="xLgr" required></div>
+        <div><label for="f-nro">Número</label><input id="f-nro" name="nro" required></div>
+        <div><label for="f-xCpl">Complemento</label><input id="f-xCpl" name="xCpl"></div>
       </div>
       <div class="row2">
-        <div><label>Telefone</label><input name="fone"></div>
-        <div><label>E-mail</label><input name="email" type="email"></div>
+        <div><label for="f-fone">Telefone</label><input id="f-fone" name="fone"></div>
+        <div><label for="f-email">E-mail</label><input id="f-email" name="email" type="email"></div>
       </div>
     </fieldset>
 
     <fieldset>
-      <legend>Servico</legend>
-      <label>Descricao</label>
-      <textarea name="xDescServ" rows="2" required></textarea>
+      <legend>Serviço</legend>
+      <label for="f-xDescServ">Descrição</label>
+      <textarea id="f-xDescServ" name="xDescServ" rows="2" required></textarea>
       <div class="row2">
-        <div><label>cTribNac</label><input name="cTribNac" pattern="\d{6}" required></div>
-        <div><label>cNBS (9 digitos)</label><input name="cNBS" pattern="\d{9}" required></div>
+        <div><label for="f-cTribNac">cTribNac</label><input id="f-cTribNac" name="cTribNac" pattern="\d{6}" required></div>
+        <div><label for="f-cNBS">cNBS (9 dígitos)</label><input id="f-cNBS" name="cNBS" pattern="\d{9}" required></div>
       </div>
       <div class="row2">
-        <div><label>cIndOp</label><input name="cIndOp" required></div>
-        <div><label>cClassTrib</label><input name="cClassTrib" required></div>
+        <div><label for="f-cIndOp">cIndOp</label><input id="f-cIndOp" name="cIndOp" required></div>
+        <div><label for="f-cClassTrib">cClassTrib</label><input id="f-cClassTrib" name="cClassTrib" required></div>
       </div>
     </fieldset>
 
-    <button type="submit" id="btn-emitir" class="btn-emitir">Emitir NFS-e (producao real)</button>
+    <button type="submit" id="btn-emitir" class="btn-emitir" aria-describedby="emitir-motivo">Emitir NFS-e (produção real)</button>
+    <p id="emitir-motivo"></p>
   </form>
-  <pre id="resultado"></pre>
+  <pre id="resultado" role="status"></pre>
 </section>
 </div>
 </main>
@@ -375,6 +399,7 @@
 
 <script>
 // --- Secoes (a secao ativa mora na URL: ?secao=) ---
+let secaoNaTela;
 function mostrarSecao() {
   const links = [...document.querySelectorAll('nav a[data-secao]')];
   const pedida = new URLSearchParams(location.search).get('secao');
@@ -383,13 +408,21 @@ function mostrarSecao() {
     if (a.dataset.secao === atual) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
-  document.querySelectorAll('section[data-secao]').forEach(s => { s.hidden = s.dataset.secao !== atual; });
+  document.querySelectorAll('section[data-secao]').forEach(s => {
+    s.hidden = s.dataset.secao !== atual;
+    if (s.hidden) return;
+    document.title = s.getAttribute('aria-label') + ' · Painel NFS-e';
+    // Na carga o foco fica onde o navegador o deixa; só a troca de seção o leva ao título.
+    if (secaoNaTela && secaoNaTela !== atual) s.querySelector('h1').focus();
+  });
+  secaoNaTela = atual;
   // A tabela volta na página e nos filtros atuais.
-  if (atual === 'vendas') { carregarResumo(); carregarVendas(); }
+  if (atual === 'vendas') { reanunciarVendas(); carregarResumo(); carregarVendas(); }
   // Fora do Fechamento, a resposta que chegar depois não pode mexer na URL nem pedir o mês.
   if (atual === 'fechamento') carregarFechamento();
   else pedidoFechamento++;
   if (atual !== 'fechamento') soltarArquivos();
+  if (atual !== 'fechamento') calarAnuncioDas();
 }
 document.querySelectorAll('nav a[data-secao]').forEach(a => {
   a.addEventListener('click', e => {
@@ -452,10 +485,15 @@ function vizinhas(competencia) {
   };
 }
 
+let esperaDoAviso;
 function avisoFechamento(texto) {
   const aviso = document.getElementById('fech-aviso');
-  aviso.textContent = texto;
+  clearTimeout(esperaDoAviso);
+  // Texto escrito junto com a saída do "hidden" não é anunciado: primeiro aparece, depois recebe.
+  const reaparece = aviso.hidden && !!texto;
+  aviso.textContent = reaparece ? '' : texto;
   aviso.hidden = !texto;
+  if (reaparece) esperaDoAviso = setTimeout(() => { aviso.textContent = texto; }, 100);
 }
 
 async function buscarJson(url, opcoes) {
@@ -535,7 +573,10 @@ async function baixarArquivo(detalhe, tipo) {
   // Conferido depois de cada espera: fora da tela, nada de download nem link.
   const saiu = () => tela.aborted || !detalhe.isConnected;
   const oferecerXml = () => {
-    if (tipo === 'pdf' && detalhe.dataset.temXml) status.append(botao('Baixar o XML', () => baixarArquivo(detalhe, 'xml')));
+    if (tipo !== 'pdf' || !detalhe.dataset.temXml) return;
+    const reserva = botao('Baixar o XML', () => baixarArquivo(detalhe, 'xml'));
+    reserva.ariaLabel = 'Baixar o XML' + detalhe.dataset.deQual;
+    status.append(reserva);
   };
   if (tipo === 'pdf') soltarPdf(detalhe);
   status.textContent = 'Preparando o ' + nome + '...';
@@ -568,6 +609,7 @@ async function baixarArquivo(detalhe, tipo) {
     abrir.href = url;
     abrir.target = '_blank';
     abrir.rel = 'noopener';
+    abrir.ariaLabel = 'Abrir o PDF' + detalhe.dataset.deQual;
     status.append(abrir);
   } catch (erro) {
     if (saiu()) return;
@@ -591,8 +633,10 @@ function detalheDaNota(nota, id) {
 
   const chave = elemento('span', nota.chave);
   const statusCopia = avisoDaLinha();
+  const copiar = botao('Copiar chave', () => copiarChave(chave, statusCopia));
+  copiar.ariaLabel = 'Copiar chave da Nota ' + (nota.nNFSe || 'sem número') + ', chave final ' + nota.chave.slice(-6);
   const valorDaChave = document.createElement('dd');
-  valorDaChave.append(chave, ' ', botao('Copiar chave', () => copiarChave(chave, statusCopia)), statusCopia);
+  valorDaChave.append(chave, ' ', copiar, statusCopia);
   const lista = document.createElement('dl');
   lista.append(
     elemento('dt', 'Chave de acesso'), valorDaChave,
@@ -616,6 +660,12 @@ function arquivosDaNota(alvo, nota) {
   xml.disabled = !nota.temXml;
   const pdf = botao('Baixar PDF', () => baixarArquivo(alvo, 'pdf'));
   pdf.disabled = !(nota.temPdf || nota.temXml);
+  // O mesmo texto se repete em cada Nota: o nome acessível diz de qual é.
+  const deQual = ' da Nota ' + (nota.nNFSe || 'sem número') + ', chave final ' + nota.chave.slice(-6);
+  // O link e o botão que o download cria depois usam o mesmo complemento.
+  alvo.dataset.deQual = deQual;
+  xml.ariaLabel = 'Baixar XML' + deQual;
+  pdf.ariaLabel = 'Baixar PDF' + deQual;
   const acoes = elemento('div', '', 'detalhe-acoes');
   acoes.append(xml, pdf);
   if (!nota.temXml) {
@@ -688,7 +738,7 @@ function linhaDaNota(nota, indice) {
   }
   const id = 'detalhe-nota-' + indice;
   const detalhe = detalheDaNota(nota, id);
-  const abre = botao(nota.nNFSe || '—', () => {
+  const abre = botao(nota.nNFSe || 'sem nº', () => {
     detalhe.hidden = !detalhe.hidden;
     abre.setAttribute('aria-expanded', String(!detalhe.hidden));
   });
@@ -730,9 +780,15 @@ function alertaDoTotal(notas, foraDoTotal, orfasIndisponiveis, xmlsNaoLidos) {
   ].filter(Boolean).join(' ');
 }
 
+// Mês trocado: o foco não pode cair no body junto com o que sumiu ou foi desabilitado.
+function focarMes() {
+  document.getElementById(document.getElementById('fech-mes').hidden ? 'fech-titulo' : 'fech-competencia').focus();
+}
+
 async function carregarFechamento() {
   const pedido = ++pedidoFechamento;
   soltarArquivos();
+  if (document.getElementById('fech-conteudo').contains(document.activeElement)) focarMes();
   // Número de outro mês não pode ficar na tela enquanto o novo carrega.
   document.getElementById('fech-conteudo').hidden = true;
   avisoFechamento('Carregando...');
@@ -742,8 +798,11 @@ async function carregarFechamento() {
     const { competencias: lista, foraDoTotal } = resumo;
     competencias = lista;
     const atual = competenciaDaUrl() || lista[0]?.competencia;
-    document.getElementById('fech-mes').hidden = !atual;
+    const navegacao = document.getElementById('fech-mes');
+    const focoNoMes = navegacao.contains(document.activeElement);
+    navegacao.hidden = !atual;
     if (!atual) {
+      if (focoNoMes) focarMes();
       const pendencias = alertaDoTotal([], foraDoTotal, resumo.orfasIndisponiveis, resumo.xmlsNaoLidos);
       // Com Nota fora do total, "nenhuma registrada" seria falso.
       avisoFechamento([foraDoTotal ? '' : 'Nenhuma Nota registrada ainda.', pendencias].filter(Boolean).join(' '));
@@ -759,8 +818,11 @@ async function carregarFechamento() {
       new Option(rotuloDaCompetencia(c, lista.find(r => r.competencia === c)), c)));
     seletor.value = atual;
     const { anterior, proxima } = vizinhas(atual);
-    document.getElementById('fech-anterior').disabled = !anterior;
-    document.getElementById('fech-proxima').disabled = !proxima;
+    for (const [id, vizinha] of [['fech-anterior', anterior], ['fech-proxima', proxima]]) {
+      const seta = document.getElementById(id);
+      if (!vizinha && document.activeElement === seta) focarMes();
+      seta.disabled = !vizinha;
+    }
 
     const mes = await buscarJson('/api/notas?competencia=' + atual);
     if (pedido !== pedidoFechamento) return;
@@ -894,16 +956,28 @@ function motivoDoCampo(campo, { motivo }) {
   document.getElementById(campo.id + '-motivo').textContent = motivo;
 }
 
-function resultadoDas(texto, veredito = '') {
+// Fora do Fechamento o anúncio pendente é descartado; vazio, a volta ao mesmo mês é dita de novo.
+function calarAnuncioDas() {
+  // Sem o módulo nada reagendaria o aviso de "indisponível".
+  if (!das) return;
+  clearTimeout(esperaDoAnuncio);
+  document.getElementById('das-anuncio').textContent = '';
+}
+
+function resultadoDas(texto, veredito = '', semVeredito = false) {
   const resultado = document.getElementById('das-resultado');
   resultado.dataset.veredito = veredito;
+  resultado.dataset.incompleto = semVeredito ? '1' : '';
   resultado.textContent = texto;
   // O leitor de tela só ouve depois da pausa na digitação; texto igual não é reescrito.
   clearTimeout(esperaDoAnuncio);
   esperaDoAnuncio = setTimeout(() => {
     const anuncio = document.getElementById('das-anuncio');
-    const falado = [texto, ...['das-lida', 'das-fora', 'das-nao-lidos'].map(id => document.getElementById(id).textContent)]
-      .filter(Boolean).join(' ');
+    const lido = id => document.getElementById(id).textContent;
+    const motivos = [['das-aliquota-motivo', 'Alíquota: '], ['das-guia-motivo', 'Valor da guia: ']]
+      .map(([id, campo]) => lido(id) && campo + lido(id));
+    const estimada = !document.getElementById('das-estimada').hidden && lido('das-estimada');
+    const falado = [texto, ...motivos, estimada, ...['das-lida', 'das-fora', 'das-nao-lidos'].map(lido)].filter(Boolean).join(' ');
     if (anuncio.textContent !== falado) anuncio.textContent = falado;
   }, 500);
 }
@@ -927,25 +1001,25 @@ function atualizarDas() {
   // Com Nota fora da soma, nem "confere" nem "diverge" se sustentam.
   const faltas = [
     dasMes.semValor ? 'Total incompleto: ' + dasMes.semValor + ' Nota(s) sem valor fora da soma' : '',
-    dasMes.orfasFiscais ? dasMes.orfasFiscais + ' Nota(s) fora do banco nesta competência' : '',
+    dasMes.orfasFiscais ? dasMes.orfasFiscais + ' Nota(s) de produção fora do banco nesta competência' : '',
     dasMes.semBusca ? 'Notas fora do banco não foram procuradas' : '',
   ].filter(Boolean);
   const incompleto = faltas.length ? faltas.join('; ') + '; sem veredito.' : '';
-  if (!(dasMes.total > 0)) return resultadoDas(incompleto || 'Sem resultado: o total da competência é zero.');
+  if (!(dasMes.total > 0)) return resultadoDas(incompleto || 'Sem resultado: o total da competência é zero.', '', !!incompleto);
   if (aliquota.motivo || guia.motivo) return resultadoDas('Sem resultado: corrija o campo marcado.');
   if (aliquota.valor === 0) {
-    return resultadoDas(['Alíquota zero: sem DAS esperado.', incompleto].filter(Boolean).join(' '));
+    return resultadoDas(['Alíquota zero: sem DAS esperado.', incompleto].filter(Boolean).join(' '), '', !!incompleto);
   }
   const { esperado, diferenca, confere } = das.conferirDas(dasMes.total, aliquota.valor, guia.valor);
   if (esperado === null) return resultadoDas('Informe a alíquota para ver o DAS esperado.');
   const previsto = 'DAS esperado (estimativa): ' + brl.format(esperado) + '.';
   if (confere === null) {
-    return resultadoDas([previsto, incompleto, 'Informe o valor da guia.'].filter(Boolean).join(' '));
+    return resultadoDas([previsto, incompleto, 'Informe o valor da guia.'].filter(Boolean).join(' '), '', !!incompleto);
   }
   if (incompleto) {
     const sinal = diferenca > 0 ? '+' : diferenca < 0 ? '−' : '';
     return resultadoDas(previsto + ' Diferença (guia − esperado): ' + sinal + brl.format(Math.abs(diferenca)) +
-      '. ' + incompleto);
+      '. ' + incompleto, '', true);
   }
   if (confere) return resultadoDas(previsto + ' Resultado: confere.', 'confere');
   resultadoDas(previsto + ' Resultado: diverge em ' + brl.format(Math.abs(diferenca)) +
@@ -985,12 +1059,13 @@ fetch('/api/config').then(r => {
 }).then(cfg => {
   if (typeof cfg.modoSimulacao !== 'boolean') throw new Error('config incompleta');
   modoSimulacao = cfg.modoSimulacao;
+  if (!modoSimulacao && cfg.ambiente === 1) document.getElementById('faixa-ambiente').classList.add('real');
   document.getElementById('faixa-ambiente').textContent = cfg.mensagemAmbiente;
   if (modoSimulacao) {
     document.getElementById('btn-emitir').disabled = true;
-    document.getElementById('btn-emitir').title = 'Desabilitado em modo simulacao (EMITIR_REAL nao esta ativo)';
+    document.getElementById('btn-emitir').title = 'Desabilitado em modo simulação (EMITIR_REAL não está ativo)';
   } else if (cfg.ambiente !== 1) {
-    // Emissao real so em producao: o servidor recusa o ambiente 2 com 409.
+    // Emissão real só em produção: o servidor recusa o ambiente 2 com 409.
     document.getElementById('btn-emitir').disabled = true;
     document.getElementById('btn-emitir').title = cfg.ambiente === 2
       ? cfg.recusaModoReal + ' Emissão real exige NFSE_AMBIENTE=1.'
@@ -998,21 +1073,52 @@ fetch('/api/config').then(r => {
   } else {
     document.getElementById('aviso-prod').style.display = 'block';
   }
+  document.getElementById('emitir-motivo').textContent = document.getElementById('btn-emitir').title;
 }).catch(() => {
   modoSimulacao = true;
   document.getElementById('btn-emitir').disabled = true;
   document.getElementById('faixa-ambiente').textContent =
     'Não foi possível ler o ambiente. Recarregue a página antes de emitir.';
+  document.getElementById('emitir-motivo').textContent = 'Desabilitado: não foi possível ler o ambiente.';
 });
 
 // --- Contadores ---
-function mostrarAtencao(texto, rotulo) {
+// Reescrever o mesmo texto faz o leitor de tela repetir o anúncio (o resumo volta a cada 60 s).
+function escreverSeMudou(id, texto) {
+  const alvo = document.getElementById(id);
+  if (alvo.textContent !== texto) alvo.textContent = texto;
+}
+
+// Um timer por resultado: uma execução nova cancela o texto antigo que ainda ia voltar.
+const esperaDoReanuncio = {};
+// Escrita com a seção escondida não é anunciada: refaz quando ela aparece.
+function reanunciarVendas() {
+  // A leitura do resumo que vem em seguida escreve a falha de novo, se ela continuar.
+  escreverSeMudou('resumo-falha', '');
+  for (const id of ['res-importar', 'res-simular']) {
+    const saida = document.getElementById(id);
+    if (!saida.dataset.escondido) continue;
+    delete saida.dataset.escondido;
+    const texto = saida.textContent;
+    saida.textContent = '';
+    esperaDoReanuncio[id] = setTimeout(() => { saida.textContent = texto; }, 100);
+  }
+}
+
+function mostrarAtencao(texto, rotulo, calado = false) {
+  // Antes do texto: com a falha já dita em Vendas, o selo muda sem falar.
+  document.getElementById('atencao-regiao').setAttribute('aria-live', calado ? 'off' : 'polite');
   const selo = document.getElementById('atencao');
-  selo.textContent = texto;
-  selo.title = texto ? rotulo : '';
-  selo.hidden = !texto;
+  // Sem mudança, nada é tocado: o resumo volta a cada 60 s.
+  if (selo.textContent !== texto) {
+    selo.textContent = texto;
+    selo.title = texto ? rotulo : '';
+    selo.hidden = !texto;
+  }
   // O número é só visual: o link se lê "Vendas (N vendas precisam de atenção)".
-  document.getElementById('atencao-texto').textContent = texto ? ' (' + rotulo + ')' : '';
+  // Ao zerar, a região diria só "Vendas": a frase fica no lugar da contagem.
+  const jaContou = document.getElementById('atencao-texto').textContent;
+  escreverSeMudou('atencao-texto', texto ? ' (' + rotulo + ')' : jaContou ? ' (Nenhuma venda precisa de atenção)' : '');
 }
 
 let pedidoResumo = 0;
@@ -1031,12 +1137,15 @@ function carregarResumo() {
     });
     const n = d.atencao;
     mostrarAtencao(n ? String(n) : '', n + (n === 1 ? ' venda precisa' : ' vendas precisam') + ' de atenção');
+    escreverSeMudou('resumo-falha', '');
   }).catch(erro => {
     // Selo escondido significa fila limpa: falha de leitura não pode parecer isso.
     console.error(erro);
     if (pedido !== pedidoResumo) return;
-    mostrarAtencao('?', 'Não foi possível ler o resumo das vendas');
+    const vendasAVista = !document.querySelector('section[data-secao="vendas"]').hidden;
+    mostrarAtencao('?', 'Não foi possível ler o resumo das vendas', vendasAVista);
     document.querySelectorAll('#contadores .num').forEach(el => { el.textContent = '--'; });
+    escreverSeMudou('resumo-falha', 'Contadores indisponíveis: não foi possível ler o resumo. Os botões continuam filtrando a lista.');
   });
 }
 
@@ -1057,8 +1166,53 @@ let pedidoVendas = 0;
 
 function badgeStatus(s) {
   const status = s || '';
-  return '<span class="badge s-' + escHtml(status) + '">' + escHtml(status || '--') + '</span>';
+  // O mesmo rótulo do filtro; status sem opção aparece como veio.
+  const rotulo = [...filtroStatus.options].find(o => o.value === status)?.textContent;
+  return '<span class="badge s-' + escHtml(status) + '">' + escHtml(status ? rotulo || status : '--') + '</span>';
 }
+
+function avisoVendas(texto, classe = '') {
+  document.getElementById('vendas-aviso').className = classe;
+  escreverSeMudou('vendas-aviso', texto);
+}
+
+// O foco não fica numa seta que desabilita: vai à irmã e, sem nenhuma, ao título.
+function ajustarPaginacao(semAnterior, semProxima) {
+  const anterior = document.getElementById('pg-prev');
+  const proxima = document.getElementById('pg-next');
+  const focado = document.activeElement;
+  anterior.disabled = semAnterior;
+  proxima.disabled = semProxima;
+  const irma = focado === anterior && semAnterior ? proxima : focado === proxima && semProxima ? anterior : null;
+  if (irma) (irma.disabled ? document.getElementById('tabela-titulo') : irma).focus();
+}
+
+function botoesRetry() {
+  return [...document.querySelectorAll('.btn-retry')];
+}
+
+// Retry da mesma Venda; senão o da linha seguinte, o da anterior, o primeiro e, sem nenhum, o título.
+function focarRetry(antes, idVenda) {
+  const posicao = antes.indexOf(idVenda);
+  const agora = botoesRetry();
+  const ordem = [idVenda, ...antes.slice(posicao + 1), ...antes.slice(0, posicao).reverse()];
+  const alvo = ordem.map(id => agora.find(b => b.dataset.idVenda === id)).find(Boolean)
+    || agora[0] || document.getElementById('tabela-titulo');
+  alvo.focus();
+}
+
+// Trocar as linhas com o foco dentro delas o largaria no body.
+function refazerTabela(preencher) {
+  const tbody = document.getElementById('tabela-body');
+  const focado = document.activeElement;
+  const dentro = tbody.contains(focado);
+  const antes = dentro ? botoesRetry().map(b => b.dataset.idVenda) : [];
+  preencher(tbody);
+  if (dentro) focarRetry(antes, focado.dataset.idVenda);
+}
+
+// A leitura mais nova: quem esperava uma superada espera por ela.
+let leituraVendas;
 
 function carregarVendas(pg) {
   paginaAtual = pg || paginaAtual;
@@ -1069,60 +1223,67 @@ function carregarVendas(pg) {
   if (status) url += '&status=' + encodeURIComponent(status);
   if (q) url += '&q=' + encodeURIComponent(q);
 
+  // Só ações chegam aqui (o intervalo lê apenas o resumo): resultado repetido precisa ser dito de novo.
+  if (document.getElementById('vendas-aviso').textContent) avisoVendas('Carregando...');
+  escreverSeMudou('pg-info', '');
   const pedido = ++pedidoVendas;
-  buscarJson(url, { signal: AbortSignal.timeout(LIMITE_LEITURA_MS) }).then(d => {
-    if (pedido !== pedidoVendas) return;
+  return leituraVendas = buscarJson(url, { signal: AbortSignal.timeout(LIMITE_LEITURA_MS) }).then(d => {
+    if (pedido !== pedidoVendas) return leituraVendas;
     // Retry (ou a CLI) pode esvaziar a última página: volta para a última que existe.
     if (!d.vendas.length && d.page > 1 && d.pages < d.page) {
-      carregarVendas(Math.max(1, d.pages));
-      return;
+      return carregarVendas(Math.max(1, d.pages));
     }
     totalPaginas = d.pages || 1;
-    document.getElementById('pg-info').textContent =
-      'Pagina ' + d.page + ' de ' + totalPaginas + ' (' + d.total + ' registros)';
-    document.getElementById('pg-prev').disabled = d.page <= 1;
-    document.getElementById('pg-next').disabled = d.page >= totalPaginas;
+    // Sem registros, só o aviso da tabela fala.
+    escreverSeMudou('pg-info', d.total === 0 ? '' : 'Página ' + d.page + ' de ' + totalPaginas + ' (' + d.total + ' registros)');
+    ajustarPaginacao(d.page <= 1, d.page >= totalPaginas);
 
-    const tbody = document.getElementById('tabela-body');
-    if (!d.vendas || d.vendas.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#666;padding:1.5rem">Nenhum registro encontrado</td></tr>';
+    const vazia = !d.vendas || d.vendas.length === 0;
+    avisoVendas(vazia ? 'Nenhum registro encontrado' : '');
+    if (vazia) {
+      refazerTabela(tbody => tbody.replaceChildren());
       return;
     }
 
-    tbody.innerHTML = d.vendas.map(v => {
-      const data = escHtml(v.data_venda ? v.data_venda.slice(0,10) : '--');
-      const produto = (v.produto || '--').slice(0, 30);
-      const nome = (v.nome || '--').slice(0, 30);
+    const linhas = d.vendas.map(v => {
+      const dia = (v.data_venda || '').slice(0, 10);
+      const quando = /^\d{4}-\d{2}-\d{2}$/.test(dia) ? dataDeEmissao(dia) : dia || '--';
+      const data = escHtml(quando);
+      const produto = v.produto || '--';
+      const nome = v.nome || '--';
       const doc = escHtml(v.cpf_cnpj || '--');
-      const valor = escHtml(v.valor != null ? 'R$ ' + Number(v.valor).toFixed(2) : '--');
+      const valor = escHtml(v.valor != null ? brl.format(Number(v.valor)) : '--');
       const erroCell = v.erro
-        ? '<div class="erro-inline">' + escHtml(v.erro.slice(0,120)) + '</div>'
+        ? '<div class="erro-inline">' + escHtml(v.erro) + '</div>'
         : '';
       const retryBtn = v.status === 'erro' || v.status === 'excecao'
-        ? '<button class="btn-retry" data-id-venda="' + escHtml(v.id_venda) + '" title="Voltar para fila">Retry</button>'
+        ? '<button class="btn-retry" data-id-venda="' + escHtml(v.id_venda) + '" title="Voltar para fila" aria-label="' +
+          escHtml('Retry da venda de ' + (v.nome || 'sem nome') + ', ' + quando) + '">Retry</button>'
         : '';
       return '<tr>' +
         '<td>' + data + '</td>' +
-        '<td title="' + escHtml(v.produto||'') + '">' + escHtml(produto) + '</td>' +
-        '<td title="' + escHtml(v.nome||'') + '">' + escHtml(nome) + '</td>' +
+        '<td>' + escHtml(produto) + '</td>' +
+        '<td>' + escHtml(nome) + '</td>' +
         '<td>' + doc + '</td>' +
         '<td>' + valor + '</td>' +
         '<td>' + badgeStatus(v.status) + '</td>' +
         '<td>' + erroCell + retryBtn + '</td>' +
         '</tr>';
     }).join('');
-    tbody.querySelectorAll('.btn-retry').forEach(btn => {
-      btn.addEventListener('click', () => doRetry(btn, btn.dataset.idVenda || ''));
+    refazerTabela(tbody => {
+      tbody.innerHTML = linhas;
+      tbody.querySelectorAll('.btn-retry').forEach(btn => {
+        btn.addEventListener('click', () => doRetry(btn, btn.dataset.idVenda || ''));
+      });
     });
   }).catch(erro => {
     console.error(erro);
-    if (pedido !== pedidoVendas) return;
+    if (pedido !== pedidoVendas) return leituraVendas;
     // As linhas do filtro anterior não podem ficar sob o contador recém-marcado.
-    document.getElementById('tabela-body').innerHTML =
-      '<tr><td colspan="7" style="text-align:center;color:#991b1b;padding:1.5rem">Não foi possível ler as vendas. Clique em Atualizar e confira o terminal do painel.</td></tr>';
-    document.getElementById('pg-info').textContent = '';
-    document.getElementById('pg-prev').disabled = true;
-    document.getElementById('pg-next').disabled = true;
+    refazerTabela(tbody => tbody.replaceChildren());
+    avisoVendas('Não foi possível ler as vendas. Clique em Atualizar e confira o terminal do painel.', 'falha');
+    escreverSeMudou('pg-info', '');
+    ajustarPaginacao(true, true);
   });
 }
 
@@ -1141,8 +1302,11 @@ async function doImportar() {
   if (!path) { alert('Informe o caminho do xlsx'); return; }
   const btn = document.getElementById('btn-importar');
   const out = document.getElementById('res-importar');
-  btn.disabled = true; btn.textContent = 'Importando...';
-  out.style.display = 'none'; out.className = 'acao-resultado';
+  // aria-disabled mantém o foco no botão; a trava contra o segundo acionamento é esta linha.
+  if (btn.getAttribute('aria-disabled') === 'true') return;
+  btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Importando...';
+  clearTimeout(esperaDoReanuncio['res-importar']);
+  out.textContent = ''; out.className = 'acao-resultado';
 
   try {
     const r = await fetch('/api/importar', {
@@ -1151,20 +1315,19 @@ async function doImportar() {
       body: JSON.stringify({ path }),
     });
     const j = await r.json();
-    out.style.display = 'block';
     if (j.ok) {
       out.className = 'acao-resultado ok';
-      out.textContent = j.resumo || 'Importacao concluida.';
+      out.textContent = j.resumo || 'Importação concluída.';
     } else {
       out.className = 'acao-resultado erro';
-      out.textContent = j.erro || 'Falha na importacao.';
+      out.textContent = j.erro || 'Falha na importação.';
     }
   } catch (err) {
-    out.style.display = 'block';
     out.className = 'acao-resultado erro';
     out.textContent = 'Erro: ' + err.message;
   } finally {
-    btn.disabled = false; btn.textContent = 'Importar';
+    btn.removeAttribute('aria-disabled'); btn.textContent = 'Importar';
+    if (out.closest('section').hidden) out.dataset.escondido = '1';
     carregarResumo(); carregarVendas(1);
   }
 }
@@ -1175,8 +1338,11 @@ async function doSimular() {
   const limite = limiteEl.value ? parseInt(limiteEl.value, 10) : undefined;
   const btn = document.getElementById('btn-simular');
   const out = document.getElementById('res-simular');
-  btn.disabled = true; btn.textContent = 'Simulando...';
-  out.style.display = 'none'; out.className = 'acao-resultado';
+  // aria-disabled mantém o foco no botão; a trava contra o segundo acionamento é esta linha.
+  if (btn.getAttribute('aria-disabled') === 'true') return;
+  btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Simulando...';
+  clearTimeout(esperaDoReanuncio['res-simular']);
+  out.textContent = ''; out.className = 'acao-resultado';
 
   try {
     const r = await fetch('/api/simular', {
@@ -1185,26 +1351,27 @@ async function doSimular() {
       body: JSON.stringify({ limite }),
     });
     const j = await r.json();
-    out.style.display = 'block';
     if (j.ok) {
       out.className = 'acao-resultado ok';
-      out.textContent = j.resumo || 'Simulacao concluida.';
+      out.textContent = j.resumo || 'Simulação concluída.';
     } else {
       out.className = 'acao-resultado erro';
-      out.textContent = j.erro || 'Falha na simulacao.';
+      out.textContent = j.erro || 'Falha na simulação.';
     }
   } catch (err) {
-    out.style.display = 'block';
     out.className = 'acao-resultado erro';
     out.textContent = 'Erro: ' + err.message;
   } finally {
-    btn.disabled = false; btn.textContent = 'Simular prontas';
+    btn.removeAttribute('aria-disabled'); btn.textContent = 'Simular prontas';
+    if (out.closest('section').hidden) out.dataset.escondido = '1';
     carregarResumo(); carregarVendas(paginaAtual);
   }
 }
 
 // --- Retry ---
 async function doRetry(btn, idVenda) {
+  const tinhaFoco = document.activeElement === btn;
+  const antes = botoesRetry().map(b => b.dataset.idVenda);
   btn.disabled = true; btn.textContent = '...';
   try {
     const r = await fetch('/api/retry', {
@@ -1222,7 +1389,12 @@ async function doRetry(btn, idVenda) {
     btn.disabled = false; btn.textContent = 'Retry';
   }
   // Também na recusa: o status pode ter mudado por fora.
-  carregarVendas(paginaAtual); carregarResumo();
+  const releitura = carregarVendas(paginaAtual);
+  carregarResumo();
+  await releitura;
+  // A linha foi refeita. Quem já está em outro lugar não tem o foco puxado.
+  if (!tinhaFoco || (document.activeElement !== document.body && document.activeElement !== btn)) return;
+  focarRetry(antes, idVenda);
 }
 
 // --- Formulario de emissao manual ---
@@ -1241,22 +1413,35 @@ fetch('/api/defaults').then(r => r.json()).then(d => {
 form.vServ.addEventListener('input', atualizaIss);
 function atualizaIss() {
   const v = parseFloat(form.vServ.value);
-  issEl.textContent = isNaN(v) ? '--' : 'R$ ' + (v * 0.05).toFixed(2);
+  issEl.textContent = isNaN(v) ? '--' : brl.format(v * 0.05);
 }
 
+// Trava contra a emissão dupla: marcada antes da primeira espera, solta só no fim.
+let emissaoEmCurso = false;
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (modoSimulacao) {
-    alert('Emissao real desabilitada em modo simulacao.');
+    alert('Emissão real desabilitada em modo simulação.');
     return;
   }
+  if (emissaoEmCurso) return;
+  emissaoEmCurso = true;
+  try {
+    await emitirDoFormulario();
+  } finally {
+    emissaoEmCurso = false;
+  }
+});
+
+async function emitirDoFormulario() {
   const { montarPayloadFormulario } = await import('/painel-payload.mjs');
   const payload = montarPayloadFormulario(Object.fromEntries(new FormData(form).entries()));
-  if (!confirm('Emitir NFS-e REAL de R$ ' + payload.vServ.toFixed(2) + ' para ' + payload.tomador.xNome + '?')) return;
+  if (!confirm('Emitir NFS-e REAL de ' + brl.format(payload.vServ) + ' para ' + payload.tomador.xNome + '?')) return;
   const btn = document.getElementById('btn-emitir');
   const out = document.getElementById('resultado');
-  btn.disabled = true; btn.textContent = 'Emitindo...';
-  out.style.display = 'block'; out.className = ''; out.textContent = 'Enviando para a SEFIN Nacional...';
+  // Sem "disabled", que largaria o foco no body.
+  btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Emitindo...';
+  out.className = ''; out.textContent = 'Enviando para a SEFIN Nacional...';
   try {
     const r = await fetch('/api/emitir', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Painel-Token': painelToken },
@@ -1268,17 +1453,17 @@ form.addEventListener('submit', async (e) => {
       out.textContent = 'NFS-e AUTORIZADA\n\nChave de acesso: ' + j.chaveAcesso;
     } else {
       out.className = 'erro';
-      out.textContent = 'NAO AUTORIZADA\n\n' + JSON.stringify(j, null, 2);
+      out.textContent = 'NÃO AUTORIZADA\n\n' + JSON.stringify(j, null, 2);
     }
   } catch (err) {
     out.className = 'erro';
-    out.textContent = 'Falha de comunicacao: ' + err.message;
+    out.textContent = 'Falha de comunicação: ' + err.message;
   } finally {
-    btn.disabled = modoSimulacao; btn.textContent = 'Emitir NFS-e (producao real)';
+    btn.removeAttribute('aria-disabled'); btn.textContent = 'Emitir NFS-e (produção real)';
     // A emissão pode deixar a venda em erro ou a_verificar: o selo precisa mostrar.
     carregarResumo();
   }
-});
+}
 
 // --- Init ---
 // Venda parada passa dos 15 minutos sem nenhum clique, e a CLI muda o banco por fora.

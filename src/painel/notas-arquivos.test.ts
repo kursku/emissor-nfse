@@ -591,6 +591,19 @@ test("Baixar o XML só é oferecido quando a falha é do PDF", async () => {
   }
 });
 
+test("o link do PDF e o XML de reserva dizem de qual Nota são", async () => {
+  for (const [resposta, esperado] of [
+    [respostaOk, "Abrir o PDF da Nota 801, chave final 000801"],
+    [respostaErro(500), "Baixar o XML da Nota 801, chave final 000801"],
+  ] as const) {
+    const pagina = paginaDeArquivos(resposta);
+    const linha = pagina.linha();
+    Object.assign(linha.dataset, { deQual: " da Nota 801, chave final 000801" });
+    await pagina.baixarArquivo(linha, "pdf");
+    assert.equal(linha.status.pdf.filhos.at(-1)!.ariaLabel, esperado);
+  }
+});
+
 test("pedido sem resposta estoura o prazo da página, diz o motivo e libera o botão", async () => {
   const pagina = paginaDeArquivos((_url, sinal) => new Promise((_, rejeitar) => {
     sinal.addEventListener("abort", () => rejeitar(sinal.reason));

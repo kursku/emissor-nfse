@@ -125,7 +125,7 @@ function cartao(storage: object, { semModulo = false } = {}) {
     (elementos[id] ??= { id, value: '', textContent: '', hidden: false, dataset: {}, setAttribute() {} });
   const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
   const funcoes = new Function('document', 'localStorage', 'brl', 'modulo', 'console',
-    html.slice(inicio, fim) + 'return { abrirDas, mostrarDas, atualizarDas, digitouAliquota, guardarAliquotaDigitada, ligarDas };',
+    html.slice(inicio, fim) + 'return { abrirDas, mostrarDas, atualizarDas, digitouAliquota, guardarAliquotaDigitada, ligarDas, calarAnuncioDas };',
   )({ getElementById: el }, storage, brl, null, { warn() {} });
   const ligarModulo = () => funcoes.ligarDas({ conferirDas, lerAliquota, lerValorGuia });
   if (!semModulo) ligarModulo();
@@ -423,13 +423,13 @@ test('órfã de produção suspende o veredito, mesmo com a guia batendo', () =>
   assert.equal(resultado.dataset.veredito, '');
   assert.equal(
     resultado.textContent.replace(/\u00a0/g, ' '),
-    'DAS esperado (estimativa): R$ 600,00. Diferença (guia − esperado): R$ 0,00. 1 Nota(s) fora do banco nesta competência; sem veredito.',
+    'DAS esperado (estimativa): R$ 600,00. Diferença (guia − esperado): R$ 0,00. 1 Nota(s) de produção fora do banco nesta competência; sem veredito.',
   );
 
   c.mostrarDas(10000, true, false, 1, [ORFA, ORFA]);
   assert.match(
     resultado.textContent,
-    /Total incompleto: 1 Nota\(s\) sem valor fora da soma; 2 Nota\(s\) fora do banco nesta competência; sem veredito\.$/,
+    /Total incompleto: 1 Nota\(s\) sem valor fora da soma; 2 Nota\(s\) de produção fora do banco nesta competência; sem veredito\.$/,
   );
 });
 
@@ -500,4 +500,80 @@ test('XML não lido ganha uma linha, falada, e mantém o veredito', (t) => {
 
   c.mostrarDas(10000, true, false, 0);
   assert.equal(c.el('das-nao-lidos').hidden, true);
+});
+
+test('"sem veredito" fica marcado com ou sem a guia; o resultado completo não', () => {
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  mostrarDas(1000, true, false, 2);
+  el('das-aliquota').value = '5,47';
+  atualizarDas();
+  assert.equal(el('das-resultado').dataset.incompleto, '1');
+  el('das-guia').value = '54,70';
+  atualizarDas();
+  assert.equal(el('das-resultado').dataset.incompleto, '1');
+  mostrarDas(1000, true, false, 0);
+  assert.equal(el('das-resultado').dataset.incompleto, '');
+});
+
+test('"sem veredito" também com alíquota zero e com total zero', () => {
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  mostrarDas(1000, true, false, 1);
+  el('das-aliquota').value = '0';
+  atualizarDas();
+  assert.equal(el('das-resultado').dataset.incompleto, '1');
+  mostrarDas(0, true, false, 1);
+  assert.equal(el('das-resultado').dataset.incompleto, '1');
+});
+
+test('a ressalva de total estimado é falada junto com o veredito', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  el('das-estimada').textContent = 'O total desta competência é estimado.';
+  mostrarDas(1000, true, true, 0);
+  el('das-aliquota').value = '5,47';
+  el('das-guia').value = '54,70';
+  atualizarDas();
+  t.mock.timers.tick(500);
+  assert.match(el('das-anuncio').textContent, /confere\. O total desta competência é estimado\./);
+});
+
+test('o motivo do campo inválido é falado uma vez, no mesmo anúncio do resultado', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  mostrarDas(1000, true, false, 0);
+  el('das-aliquota').value = '600';
+  el('das-guia').value = 'abc';
+  atualizarDas();
+  t.mock.timers.tick(500);
+  const falado = el('das-anuncio').textContent;
+  assert.equal(falado, 'Sem resultado: corrija o campo marcado. Alíquota: A alíquota não pode passar de 100%. Valor da guia: Digite um número, como 1.234,56.');
+  // Uma região só: o motivo visível não é outra região viva.
+  const html = readFileSync(new URL('./painel.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="das-(aliquota|guia)-motivo"[^>]*(role|aria-live)/);
+});
+
+test('sair do Fechamento cala o anúncio pendente; na volta o resultado é dito uma vez', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mostrarDas, calarAnuncioDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  const falas: string[] = [];
+  let texto = '';
+  Object.defineProperty(el('das-anuncio'), 'textContent', {
+    get: () => texto,
+    set: (valor: string) => { texto = valor; if (valor) falas.push(valor); },
+  });
+
+  mostrarDas(0, false, false, 0);
+  calarAnuncioDas();
+  t.mock.timers.tick(500);
+  assert.deepEqual(falas, []);
+
+  // Volta ao mesmo mês, duas vezes: fala em cada volta, uma vez.
+  for (const volta of [1, 2]) {
+    mostrarDas(0, false, false, 0);
+    t.mock.timers.tick(500);
+    assert.equal(falas.length, volta);
+    calarAnuncioDas();
+    assert.equal(texto, '');
+  }
+  assert.match(falas[0]!, /^Sem resultado: não há Notas nesta competência\./);
 });
