@@ -125,7 +125,7 @@ function cartao(storage: object, { semModulo = false } = {}) {
     (elementos[id] ??= { id, value: '', textContent: '', hidden: false, dataset: {}, setAttribute() {} });
   const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
   const funcoes = new Function('document', 'localStorage', 'brl', 'modulo', 'console',
-    html.slice(inicio, fim) + 'return { abrirDas, mostrarDas, atualizarDas, digitouAliquota, guardarAliquotaDigitada, ligarDas };',
+    html.slice(inicio, fim) + 'return { abrirDas, mostrarDas, atualizarDas, digitouAliquota, guardarAliquotaDigitada, ligarDas, calarAnuncioDas };',
   )({ getElementById: el }, storage, brl, null, { warn() {} });
   const ligarModulo = () => funcoes.ligarDas({ conferirDas, lerAliquota, lerValorGuia });
   if (!semModulo) ligarModulo();
@@ -550,4 +550,30 @@ test('o motivo do campo inválido é falado uma vez, no mesmo anúncio do result
   // Uma região só: o motivo visível não é outra região viva.
   const html = readFileSync(new URL('./painel.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /id="das-(aliquota|guia)-motivo"[^>]*(role|aria-live)/);
+});
+
+test('sair do Fechamento cala o anúncio pendente; na volta o resultado é dito uma vez', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mostrarDas, calarAnuncioDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  const falas: string[] = [];
+  let texto = '';
+  Object.defineProperty(el('das-anuncio'), 'textContent', {
+    get: () => texto,
+    set: (valor: string) => { texto = valor; if (valor) falas.push(valor); },
+  });
+
+  mostrarDas(0, false, false, 0);
+  calarAnuncioDas();
+  t.mock.timers.tick(500);
+  assert.deepEqual(falas, []);
+
+  // Volta ao mesmo mês, duas vezes: fala em cada volta, uma vez.
+  for (const volta of [1, 2]) {
+    mostrarDas(0, false, false, 0);
+    t.mock.timers.tick(500);
+    assert.equal(falas.length, volta);
+    calarAnuncioDas();
+    assert.equal(texto, '');
+  }
+  assert.match(falas[0]!, /^Sem resultado: não há Notas nesta competência\./);
 });

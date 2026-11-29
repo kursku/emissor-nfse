@@ -1680,4 +1680,6 @@ test("no livro-razão, copiar chave, XML e PDF dizem de qual Nota são", () => {
     "Baixar XML da Nota 101, chave final 111111",
     "Baixar PDF da Nota 101, chave final 111111",
   ]);
+  // O que o download cria depois usa o mesmo complemento de nome.
+  assert.equal(detalhe.dataset.deQual, " da Nota 101, chave final 111111");
 });

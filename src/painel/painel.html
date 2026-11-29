@@ -135,9 +135,9 @@
   .acao-box .titulo { margin: 0; font-size: .85rem; font-weight: 600; color: #444; }
   .btn-acao { padding: .5rem 1.1rem; border: 0; border-radius: 6px; cursor: pointer; font-size: .9rem; font-weight: 600; color: #fff; }
   .btn-importar { background: #2563eb; }
-  .btn-importar:disabled { background: #475569; cursor: wait; }
+  .btn-importar[aria-disabled="true"] { background: #475569; cursor: wait; }
   .btn-simular { background: #15803d; }
-  .btn-simular:disabled { background: #475569; cursor: wait; }
+  .btn-simular[aria-disabled="true"] { background: #475569; cursor: wait; }
   .acao-resultado { font-size: .82rem; font-family: ui-monospace, monospace; white-space: pre-wrap; background: #fff; border: 1px solid #d0d4dc; border-radius: 6px; padding: .6rem .8rem; max-height: 180px; overflow-y: auto; }
   .acao-resultado:empty, #resultado:empty { margin: 0; padding: 0; border: 0; }
   /* Fora do fluxo, o vazio não soma o espaçamento da caixa */
@@ -155,6 +155,7 @@
   .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: .8rem; }
   .btn-emitir { margin-top: 1rem; width: 100%; padding: .8rem; font-size: 1.05rem; font-weight: 600; color: #fff; background: #c0392b; border: 0; border-radius: 8px; cursor: pointer; }
   .btn-emitir:disabled { background: #5f6672; cursor: not-allowed; }
+  .btn-emitir[aria-disabled="true"] { background: #5f6672; cursor: wait; }
   #emitir-motivo { margin: .5rem 0 0; font-size: .85rem; color: #555; }
   #resultado { margin-top: 1rem; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .8rem; background: #fff; border-radius: 8px; padding: 1rem; border: 1px solid #d0d4dc; }
   #resultado.ok { border-color: #2e7d32; background: #e8f5e9; }
@@ -421,6 +422,7 @@ function mostrarSecao() {
   if (atual === 'fechamento') carregarFechamento();
   else pedidoFechamento++;
   if (atual !== 'fechamento') soltarArquivos();
+  if (atual !== 'fechamento') calarAnuncioDas();
 }
 document.querySelectorAll('nav a[data-secao]').forEach(a => {
   a.addEventListener('click', e => {
@@ -483,10 +485,15 @@ function vizinhas(competencia) {
   };
 }
 
+let esperaDoAviso;
 function avisoFechamento(texto) {
   const aviso = document.getElementById('fech-aviso');
-  aviso.textContent = texto;
+  clearTimeout(esperaDoAviso);
+  // Texto escrito junto com a saída do "hidden" não é anunciado: primeiro aparece, depois recebe.
+  const reaparece = aviso.hidden && !!texto;
+  aviso.textContent = reaparece ? '' : texto;
   aviso.hidden = !texto;
+  if (reaparece) esperaDoAviso = setTimeout(() => { aviso.textContent = texto; }, 100);
 }
 
 async function buscarJson(url, opcoes) {
@@ -566,7 +573,10 @@ async function baixarArquivo(detalhe, tipo) {
   // Conferido depois de cada espera: fora da tela, nada de download nem link.
   const saiu = () => tela.aborted || !detalhe.isConnected;
   const oferecerXml = () => {
-    if (tipo === 'pdf' && detalhe.dataset.temXml) status.append(botao('Baixar o XML', () => baixarArquivo(detalhe, 'xml')));
+    if (tipo !== 'pdf' || !detalhe.dataset.temXml) return;
+    const reserva = botao('Baixar o XML', () => baixarArquivo(detalhe, 'xml'));
+    reserva.ariaLabel = 'Baixar o XML' + detalhe.dataset.deQual;
+    status.append(reserva);
   };
   if (tipo === 'pdf') soltarPdf(detalhe);
   status.textContent = 'Preparando o ' + nome + '...';
@@ -599,6 +609,7 @@ async function baixarArquivo(detalhe, tipo) {
     abrir.href = url;
     abrir.target = '_blank';
     abrir.rel = 'noopener';
+    abrir.ariaLabel = 'Abrir o PDF' + detalhe.dataset.deQual;
     status.append(abrir);
   } catch (erro) {
     if (saiu()) return;
@@ -651,6 +662,8 @@ function arquivosDaNota(alvo, nota) {
   pdf.disabled = !(nota.temPdf || nota.temXml);
   // O mesmo texto se repete em cada Nota: o nome acessível diz de qual é.
   const deQual = ' da Nota ' + (nota.nNFSe || 'sem número') + ', chave final ' + nota.chave.slice(-6);
+  // O link e o botão que o download cria depois usam o mesmo complemento.
+  alvo.dataset.deQual = deQual;
   xml.ariaLabel = 'Baixar XML' + deQual;
   pdf.ariaLabel = 'Baixar PDF' + deQual;
   const acoes = elemento('div', '', 'detalhe-acoes');
@@ -943,6 +956,14 @@ function motivoDoCampo(campo, { motivo }) {
   document.getElementById(campo.id + '-motivo').textContent = motivo;
 }
 
+// Fora do Fechamento o anúncio pendente é descartado; vazio, a volta ao mesmo mês é dita de novo.
+function calarAnuncioDas() {
+  // Sem o módulo nada reagendaria o aviso de "indisponível".
+  if (!das) return;
+  clearTimeout(esperaDoAnuncio);
+  document.getElementById('das-anuncio').textContent = '';
+}
+
 function resultadoDas(texto, veredito = '', semVeredito = false) {
   const resultado = document.getElementById('das-resultado');
   resultado.dataset.veredito = veredito;
@@ -1086,11 +1107,16 @@ function mostrarAtencao(texto, rotulo, calado = false) {
   // Antes do texto: com a falha já dita em Vendas, o selo muda sem falar.
   document.getElementById('atencao-regiao').setAttribute('aria-live', calado ? 'off' : 'polite');
   const selo = document.getElementById('atencao');
-  selo.textContent = texto;
-  selo.title = texto ? rotulo : '';
-  selo.hidden = !texto;
+  // Sem mudança, nada é tocado: o resumo volta a cada 60 s.
+  if (selo.textContent !== texto) {
+    selo.textContent = texto;
+    selo.title = texto ? rotulo : '';
+    selo.hidden = !texto;
+  }
   // O número é só visual: o link se lê "Vendas (N vendas precisam de atenção)".
-  escreverSeMudou('atencao-texto', texto ? ' (' + rotulo + ')' : '');
+  // Ao zerar, a região diria só "Vendas": a frase fica no lugar da contagem.
+  const jaContou = document.getElementById('atencao-texto').textContent;
+  escreverSeMudou('atencao-texto', texto ? ' (' + rotulo + ')' : jaContou ? ' (Nenhuma venda precisa de atenção)' : '');
 }
 
 let pedidoResumo = 0;
@@ -1159,6 +1185,30 @@ function ajustarPaginacao(semAnterior, semProxima) {
   if (irma) (irma.disabled ? document.getElementById('tabela-titulo') : irma).focus();
 }
 
+function botoesRetry() {
+  return [...document.querySelectorAll('.btn-retry')];
+}
+
+// Retry da mesma Venda; senão o da linha seguinte, o da anterior, o primeiro e, sem nenhum, o título.
+function focarRetry(antes, idVenda) {
+  const posicao = antes.indexOf(idVenda);
+  const agora = botoesRetry();
+  const ordem = [idVenda, ...antes.slice(posicao + 1), ...antes.slice(0, posicao).reverse()];
+  const alvo = ordem.map(id => agora.find(b => b.dataset.idVenda === id)).find(Boolean)
+    || agora[0] || document.getElementById('tabela-titulo');
+  alvo.focus();
+}
+
+// Trocar as linhas com o foco dentro delas o largaria no body.
+function refazerTabela(preencher) {
+  const tbody = document.getElementById('tabela-body');
+  const focado = document.activeElement;
+  const dentro = tbody.contains(focado);
+  const antes = dentro ? botoesRetry().map(b => b.dataset.idVenda) : [];
+  preencher(tbody);
+  if (dentro) focarRetry(antes, focado.dataset.idVenda);
+}
+
 // A leitura mais nova: quem esperava uma superada espera por ela.
 let leituraVendas;
 
@@ -1182,20 +1232,21 @@ function carregarVendas(pg) {
       return carregarVendas(Math.max(1, d.pages));
     }
     totalPaginas = d.pages || 1;
-    escreverSeMudou('pg-info', 'Página ' + d.page + ' de ' + totalPaginas + ' (' + d.total + ' registros)');
+    // Sem registros, só o aviso da tabela fala.
+    escreverSeMudou('pg-info', d.total === 0 ? '' : 'Página ' + d.page + ' de ' + totalPaginas + ' (' + d.total + ' registros)');
     ajustarPaginacao(d.page <= 1, d.page >= totalPaginas);
 
-    const tbody = document.getElementById('tabela-body');
     const vazia = !d.vendas || d.vendas.length === 0;
     avisoVendas(vazia ? 'Nenhum registro encontrado' : '');
     if (vazia) {
-      tbody.replaceChildren();
+      refazerTabela(tbody => tbody.replaceChildren());
       return;
     }
 
-    tbody.innerHTML = d.vendas.map(v => {
+    const linhas = d.vendas.map(v => {
       const dia = (v.data_venda || '').slice(0, 10);
-      const data = escHtml(/^\d{4}-\d{2}-\d{2}$/.test(dia) ? dataDeEmissao(dia) : dia || '--');
+      const quando = /^\d{4}-\d{2}-\d{2}$/.test(dia) ? dataDeEmissao(dia) : dia || '--';
+      const data = escHtml(quando);
       const produto = v.produto || '--';
       const nome = v.nome || '--';
       const doc = escHtml(v.cpf_cnpj || '--');
@@ -1205,7 +1256,7 @@ function carregarVendas(pg) {
         : '';
       const retryBtn = v.status === 'erro' || v.status === 'excecao'
         ? '<button class="btn-retry" data-id-venda="' + escHtml(v.id_venda) + '" title="Voltar para fila" aria-label="' +
-          escHtml('Retry da venda de ' + (v.nome || 'sem nome') + ', ' + data) + '">Retry</button>'
+          escHtml('Retry da venda de ' + (v.nome || 'sem nome') + ', ' + quando) + '">Retry</button>'
         : '';
       return '<tr>' +
         '<td>' + data + '</td>' +
@@ -1217,14 +1268,17 @@ function carregarVendas(pg) {
         '<td>' + erroCell + retryBtn + '</td>' +
         '</tr>';
     }).join('');
-    tbody.querySelectorAll('.btn-retry').forEach(btn => {
-      btn.addEventListener('click', () => doRetry(btn, btn.dataset.idVenda || ''));
+    refazerTabela(tbody => {
+      tbody.innerHTML = linhas;
+      tbody.querySelectorAll('.btn-retry').forEach(btn => {
+        btn.addEventListener('click', () => doRetry(btn, btn.dataset.idVenda || ''));
+      });
     });
   }).catch(erro => {
     console.error(erro);
     if (pedido !== pedidoVendas) return leituraVendas;
     // As linhas do filtro anterior não podem ficar sob o contador recém-marcado.
-    document.getElementById('tabela-body').replaceChildren();
+    refazerTabela(tbody => tbody.replaceChildren());
     avisoVendas('Não foi possível ler as vendas. Clique em Atualizar e confira o terminal do painel.', 'falha');
     escreverSeMudou('pg-info', '');
     ajustarPaginacao(true, true);
@@ -1246,8 +1300,9 @@ async function doImportar() {
   if (!path) { alert('Informe o caminho do xlsx'); return; }
   const btn = document.getElementById('btn-importar');
   const out = document.getElementById('res-importar');
-  const tinhaFoco = document.activeElement === btn;
-  btn.disabled = true; btn.textContent = 'Importando...';
+  // aria-disabled mantém o foco no botão; a trava contra o segundo acionamento é esta linha.
+  if (btn.getAttribute('aria-disabled') === 'true') return;
+  btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Importando...';
   out.textContent = ''; out.className = 'acao-resultado';
 
   try {
@@ -1268,8 +1323,7 @@ async function doImportar() {
     out.className = 'acao-resultado erro';
     out.textContent = 'Erro: ' + err.message;
   } finally {
-    btn.disabled = false; btn.textContent = 'Importar';
-    if (tinhaFoco && document.activeElement === document.body) btn.focus({ preventScroll: true });
+    btn.removeAttribute('aria-disabled'); btn.textContent = 'Importar';
     if (out.closest('section').hidden) out.dataset.escondido = '1';
     carregarResumo(); carregarVendas(1);
   }
@@ -1281,8 +1335,9 @@ async function doSimular() {
   const limite = limiteEl.value ? parseInt(limiteEl.value, 10) : undefined;
   const btn = document.getElementById('btn-simular');
   const out = document.getElementById('res-simular');
-  const tinhaFoco = document.activeElement === btn;
-  btn.disabled = true; btn.textContent = 'Simulando...';
+  // aria-disabled mantém o foco no botão; a trava contra o segundo acionamento é esta linha.
+  if (btn.getAttribute('aria-disabled') === 'true') return;
+  btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Simulando...';
   out.textContent = ''; out.className = 'acao-resultado';
 
   try {
@@ -1303,8 +1358,7 @@ async function doSimular() {
     out.className = 'acao-resultado erro';
     out.textContent = 'Erro: ' + err.message;
   } finally {
-    btn.disabled = false; btn.textContent = 'Simular prontas';
-    if (tinhaFoco && document.activeElement === document.body) btn.focus({ preventScroll: true });
+    btn.removeAttribute('aria-disabled'); btn.textContent = 'Simular prontas';
     if (out.closest('section').hidden) out.dataset.escondido = '1';
     carregarResumo(); carregarVendas(paginaAtual);
   }
@@ -1313,9 +1367,7 @@ async function doSimular() {
 // --- Retry ---
 async function doRetry(btn, idVenda) {
   const tinhaFoco = document.activeElement === btn;
-  const antes = [...document.querySelectorAll('.btn-retry')].map(b => b.dataset.idVenda);
-  const posicao = antes.indexOf(idVenda);
-  let recusado = false;
+  const antes = botoesRetry().map(b => b.dataset.idVenda);
   btn.disabled = true; btn.textContent = '...';
   try {
     const r = await fetch('/api/retry', {
@@ -1325,12 +1377,10 @@ async function doRetry(btn, idVenda) {
     });
     const j = await r.json();
     if (!j.ok) {
-      recusado = true;
       alert(j.erro || 'Erro no retry');
       btn.disabled = false; btn.textContent = 'Retry';
     }
   } catch (err) {
-    recusado = true;
     alert('Erro: ' + err.message);
     btn.disabled = false; btn.textContent = 'Retry';
   }
@@ -1340,12 +1390,7 @@ async function doRetry(btn, idVenda) {
   await releitura;
   // A linha foi refeita. Quem já está em outro lugar não tem o foco puxado.
   if (!tinhaFoco || (document.activeElement !== document.body && document.activeElement !== btn)) return;
-  const agora = [...document.querySelectorAll('.btn-retry')];
-  // Recusado fica na própria linha; senão, a seguinte e depois a anterior.
-  const ordem = [...(recusado ? [idVenda] : []), ...antes.slice(posicao + 1), ...antes.slice(0, posicao).reverse()];
-  const alvo = ordem.map(id => agora.find(b => b.dataset.idVenda === id)).find(Boolean)
-    || agora[0] || document.getElementById('tabela-titulo');
-  alvo.focus();
+  focarRetry(antes, idVenda);
 }
 
 // --- Formulario de emissao manual ---
@@ -1367,18 +1412,31 @@ function atualizaIss() {
   issEl.textContent = isNaN(v) ? '--' : brl.format(v * 0.05);
 }
 
+// Trava contra a emissão dupla: marcada antes da primeira espera, solta só no fim.
+let emissaoEmCurso = false;
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (modoSimulacao) {
     alert('Emissão real desabilitada em modo simulação.');
     return;
   }
+  if (emissaoEmCurso) return;
+  emissaoEmCurso = true;
+  try {
+    await emitirDoFormulario();
+  } finally {
+    emissaoEmCurso = false;
+  }
+});
+
+async function emitirDoFormulario() {
   const { montarPayloadFormulario } = await import('/painel-payload.mjs');
   const payload = montarPayloadFormulario(Object.fromEntries(new FormData(form).entries()));
   if (!confirm('Emitir NFS-e REAL de ' + brl.format(payload.vServ) + ' para ' + payload.tomador.xNome + '?')) return;
   const btn = document.getElementById('btn-emitir');
   const out = document.getElementById('resultado');
-  btn.disabled = true; btn.textContent = 'Emitindo...';
+  // Sem "disabled", que largaria o foco no body.
+  btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Emitindo...';
   out.className = ''; out.textContent = 'Enviando para a SEFIN Nacional...';
   try {
     const r = await fetch('/api/emitir', {
@@ -1397,13 +1455,11 @@ form.addEventListener('submit', async (e) => {
     out.className = 'erro';
     out.textContent = 'Falha de comunicação: ' + err.message;
   } finally {
-    btn.disabled = modoSimulacao; btn.textContent = 'Emitir NFS-e (produção real)';
-    // Desabilitar durante o envio tira o foco do botão.
-    if (!btn.disabled && document.activeElement === document.body) btn.focus({ preventScroll: true });
+    btn.removeAttribute('aria-disabled'); btn.textContent = 'Emitir NFS-e (produção real)';
     // A emissão pode deixar a venda em erro ou a_verificar: o selo precisa mostrar.
     carregarResumo();
   }
-});
+}
 
 // --- Init ---
 // Venda parada passa dos 15 minutos sem nenhum clique, e a CLI muda o banco por fora.
