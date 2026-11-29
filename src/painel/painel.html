@@ -203,6 +203,7 @@
       <p class="das-lida" id="das-lida"></p>
       <p class="so-leitor" id="das-anuncio" role="status" aria-live="polite"></p>
       <p class="aviso" id="das-estimada" hidden>O total desta competência é estimado: há Nota sem XML legível.</p>
+      <p class="aviso" id="das-fora" hidden></p>
       <p class="das-condicao">Use a alíquota impressa na guia deste mês. O resultado é uma estimativa: a conferência só vale se o DAS foi calculado pelo regime de competência. No regime de caixa, a base é a receita recebida no mês.</p>
     </section>
     <div id="fech-livro">
@@ -215,8 +216,8 @@
         <tfoot><tr><th colspan="4">Total da competência</th><td class="valor" id="fech-total-rodape"></td></tr></tfoot>
       </table>
     </div>
-    <p class="fech-rodape">Total das Notas autorizadas registradas no banco. Cancelamentos e substituições não são refletidos.</p>
     </div>
+    <p class="fech-rodape" id="fech-rodape">Total das Notas autorizadas registradas no banco. Cancelamentos e substituições não são refletidos.</p>
   </div>
 </section>
 
@@ -622,6 +623,17 @@ function arquivosDaNota(alvo, nota) {
   return [acoes, avisoDaLinha('status-pdf'), avisoDaLinha('status-xml')];
 }
 
+// A lista inteira continua na API; a tela não precisa de centenas de itens.
+const ORFAS_NA_TELA = 50;
+
+function itensDasOrfas(orfas) {
+  // Produção primeiro: é a que suspende o veredito do DAS e não pode ficar atrás do corte.
+  const itens = [...orfas].sort((a, b) => a.homologacao - b.homologacao).slice(0, ORFAS_NA_TELA).map(itemDaOrfa);
+  const resto = orfas.length - itens.length;
+  if (resto > 0) itens.push(elemento('li', '+' + resto + (resto === 1 ? ' outra' : ' outras')));
+  return itens;
+}
+
 function itemDaOrfa(orfa) {
   const item = document.createElement('li');
   const dados = elemento('div', [
@@ -683,15 +695,18 @@ const tituloDasOrfas = n => contarNotas(n) + (n === 1 ? ' autorizada' : ' autori
 const textoForaDoTotal = n => contarNotas(n) + ' fora do total: sem data válida';
 
 // foraDoTotal é do banco inteiro: Nota sem data não tem mês.
-function alertaDoTotal(notas, foraDoTotal, orfasIndisponiveis) {
+function alertaDoTotal(notas, foraDoTotal, orfasIndisponiveis, xmlsNaoLidos) {
   const estimadas = notas.filter(n => n.competenciaEstimada).length;
   const semValor = notas.filter(n => n.valor == null).length;
   const partes = [];
   if (semValor) partes.push(contarNotas(semValor) + ' sem valor, fora do total');
   if (estimadas) partes.push(contarNotas(estimadas) + ' sem XML legível, com mês e valor vindos do banco (confira NFSE_OUTPUT_DIR e o terminal do painel)');
   if (foraDoTotal) partes.push(textoForaDoTotal(foraDoTotal));
-  if (orfasIndisponiveis) partes.push('não foi possível procurar Notas fora do banco (confira o terminal do painel)');
-  return partes.length ? 'Atenção: ' + partes.join('; ') + '.' : '';
+  return [
+    partes.length ? 'Atenção: ' + partes.join('; ') + '.' : '',
+    orfasIndisponiveis ? 'Busca de Notas fora do banco não rodou: ' + orfasIndisponiveis + '.' : '',
+    xmlsNaoLidos ? xmlsNaoLidos + ' XML(s) em autorizacao/ não lido(s); veja o terminal.' : '',
+  ].filter(Boolean).join(' ');
 }
 
 async function carregarFechamento() {
@@ -708,7 +723,9 @@ async function carregarFechamento() {
     const atual = competenciaDaUrl() || lista[0]?.competencia;
     document.getElementById('fech-mes').hidden = !atual;
     if (!atual) {
-      avisoFechamento(alertaDoTotal([], foraDoTotal, resumo.orfasIndisponiveis) || 'Nenhuma Nota registrada ainda.');
+      const pendencias = alertaDoTotal([], foraDoTotal, resumo.orfasIndisponiveis, resumo.xmlsNaoLidos);
+      // Com Nota fora do total, "nenhuma registrada" seria falso.
+      avisoFechamento([foraDoTotal ? '' : 'Nenhuma Nota registrada ainda.', pendencias].filter(Boolean).join(' '));
       return;
     }
     if (competenciaDaUrl() !== atual) history.replaceState(null, '', urlDaCompetencia(atual));
@@ -730,16 +747,18 @@ async function carregarFechamento() {
     const semLinhas = mes.notas.length === 0;
     // O aviso sai da mesma resposta que o total: outra leitura dos XMLs pode divergir.
     mostrarDas(mes.total, !semLinhas, mes.notas.some(n => n.competenciaEstimada),
-      mes.notas.filter(n => n.valor == null && !n.homologacao).length);
+      mes.notas.filter(n => n.valor == null && !n.homologacao).length, mes.orfas, foraDoTotal);
     document.getElementById('fech-resumo').hidden = semLinhas;
     document.getElementById('fech-livro').hidden = semLinhas;
     // O alerta é montado antes da saída do mês sem linhas: as órfãs aparecem mesmo assim.
-    const texto = alertaDoTotal(mes.notas, foraDoTotal, mes.orfasIndisponiveis);
+    const texto = alertaDoTotal(mes.notas, foraDoTotal, mes.orfasIndisponiveis, mes.xmlsNaoLidos);
     document.getElementById('fech-alerta-texto').textContent = texto;
     const temOrfas = mes.orfas.length > 0;
     document.getElementById('fech-orfas').hidden = !temOrfas;
     document.getElementById('fech-orfas-titulo').textContent = temOrfas ? tituloDasOrfas(mes.orfas.length) : '';
-    document.getElementById('fech-orfas-lista').replaceChildren(...mes.orfas.map(itemDaOrfa));
+    document.getElementById('fech-orfas-lista').replaceChildren(...itensDasOrfas(mes.orfas));
+    // O rodapé diz o que o total cobre: com órfã, vale mesmo sem nenhuma linha.
+    document.getElementById('fech-rodape').hidden = semLinhas && !temOrfas;
     document.getElementById('fech-alerta').hidden = !texto && !temOrfas;
     if (mes.notas.length === 0) {
       document.getElementById('fech-conteudo').hidden = false;
@@ -762,7 +781,7 @@ async function carregarFechamento() {
 // --- Conferência do DAS (só no navegador; a alíquota fica no localStorage, por competência) ---
 const dasAliquota = document.getElementById('das-aliquota');
 const dasGuia = document.getElementById('das-guia');
-const dasMes = { competencia: '', total: 0, temNotas: false, semValor: 0 };
+const dasMes = { competencia: '', total: 0, temNotas: false, semValor: 0, orfas: 0, orfasFiscais: 0 };
 let das = null;
 let esperaDoAnuncio;
 // Competência -> texto digitado e ainda não gravado. Só um "input" de verdade entra aqui.
@@ -827,7 +846,14 @@ function abrirDas(competencia) {
   }
 }
 
-function mostrarDas(total, temNotas, estimada, semValor) {
+function mostrarDas(total, temNotas, estimada, semValor, orfas = [], foraDoTotal = 0) {
+  dasMes.orfas = orfas.length;
+  // Órfã de homologação não tem valor fiscal: não mexe no veredito.
+  dasMes.orfasFiscais = orfas.filter(o => !o.homologacao).length;
+  // Sem data não há mês: só uma ressalva, sem suspender o veredito.
+  const semData = document.getElementById('das-fora');
+  semData.textContent = foraDoTotal ? foraDoTotal + ' Nota(s) sem data válida podem pertencer a este mês.' : '';
+  semData.hidden = !foraDoTotal;
   dasMes.total = total;
   dasMes.temNotas = temNotas;
   dasMes.semValor = semValor;
@@ -848,7 +874,8 @@ function resultadoDas(texto, veredito = '') {
   clearTimeout(esperaDoAnuncio);
   esperaDoAnuncio = setTimeout(() => {
     const anuncio = document.getElementById('das-anuncio');
-    const falado = [texto, document.getElementById('das-lida').textContent].filter(Boolean).join(' ');
+    const falado = [texto, ...['das-lida', 'das-fora'].map(id => document.getElementById(id).textContent)]
+      .filter(Boolean).join(' ');
     if (anuncio.textContent !== falado) anuncio.textContent = falado;
   }, 500);
 }
@@ -861,10 +888,17 @@ function atualizarDas() {
   motivoDoCampo(dasGuia, guia);
   // O que foi lido fica à vista: um ponto de milhar mal digitado aparece aqui.
   document.getElementById('das-lida').textContent = guia.valor === null ? '' : 'Guia lida: ' + brl.format(guia.valor);
-  if (!dasMes.temNotas) return resultadoDas('Sem resultado: não há Notas nesta competência.');
+  if (!dasMes.temNotas) {
+    return resultadoDas(dasMes.orfas
+      ? 'Nenhuma Nota no banco nesta competência; ' + dasMes.orfas + ' fora do banco, não somada(s).'
+      : 'Sem resultado: não há Notas nesta competência.');
+  }
   // Com Nota fora da soma, nem "confere" nem "diverge" se sustentam.
-  const incompleto = dasMes.semValor
-    ? 'Total incompleto: ' + dasMes.semValor + ' Nota(s) sem valor fora da soma; sem veredito.' : '';
+  const faltas = [
+    dasMes.semValor ? 'Total incompleto: ' + dasMes.semValor + ' Nota(s) sem valor fora da soma' : '',
+    dasMes.orfasFiscais ? dasMes.orfasFiscais + ' Nota(s) fora do banco nesta competência' : '',
+  ].filter(Boolean);
+  const incompleto = faltas.length ? faltas.join('; ') + '; sem veredito.' : '';
   if (!(dasMes.total > 0)) return resultadoDas(incompleto || 'Sem resultado: o total da competência é zero.');
   if (aliquota.motivo || guia.motivo) return resultadoDas('Sem resultado: corrija o campo marcado.');
   if (aliquota.valor === 0) {

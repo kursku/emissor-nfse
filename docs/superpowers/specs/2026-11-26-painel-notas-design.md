@@ -48,8 +48,12 @@ E um aviso de ambiente e simulação, fixo e igual em todas as seções.
 
 Rotas novas, todas só leitura:
 
-- `GET /api/notas/competencias`: a lista `[{competencia, total, quantidade, estimada}]`, com a mais recente primeiro.
-- `GET /api/notas?competencia=AAAA-MM`: devolve `{competencia, notas: [...], total, quantidade, orfas: [...]}`.
+- `GET /api/notas/competencias`: devolve `{competencias: [{competencia, total, quantidade, estimada, orfas}], foraDoTotal, xmlsNaoLidos, orfasIndisponiveis?}`, com a competência mais recente primeiro. `orfas` é a contagem de Notas órfãs do mês; um mês só de órfãs aparece com total e quantidade zero. `foraDoTotal` conta as Notas do banco sem nenhuma data válida, que não entram em mês algum.
+- `GET /api/notas?competencia=AAAA-MM`: devolve `{competencia, notas: [...], total, quantidade, orfas: [...], xmlsNaoLidos, orfasIndisponiveis?}`.
+  - Cada órfã: `{chave, ndps, nNFSe, tomador, valor, homologacao, temXml, temPdf}`. Órfã nunca é somada.
+  - `xmlsNaoLidos`: XMLs sem registro em `autorizacao/` que não puderam ser usados (ilegível, nome ou chave divergente, sem competência, link ou fora da pasta de saída). Vale para a pasta toda, não para o mês.
+  - `orfasIndisponiveis`: só aparece quando `autorizacao/` não pôde ser listada, com o motivo.
+  - XML modificado há menos de 60 s não conta como órfã nem como não lido: pode ser uma emissão em andamento.
   - Cada Nota: `{nNFSe, ndps, chave, emitidaEm, competencia, competenciaEstimada, tomador, documentoMascarado, valor, idVenda, temXml, temPdf}`.
   - Valor e tomador saem do XML autorizado quando ele existe (é a fonte fiscal). Sem XML, saem da Venda.
 - `GET /api/notas/:chave/xml` e `GET /api/notas/:chave/pdf`:

@@ -46,6 +46,14 @@ export interface NotaOrfa {
   temPdf: boolean;
 }
 
+/** O que a busca de órfãs não conseguiu olhar. Não tem mês: vale para o Fechamento inteiro. */
+export interface FalhasDaBusca {
+  /** XMLs sem registro que não puderam ser lidos como Nota autorizada. */
+  xmlsNaoLidos: number;
+  /** Presente só quando a pasta não pôde ser listada: o motivo. */
+  orfasIndisponiveis?: string;
+}
+
 export interface CompetenciaResumo {
   competencia: string;
   total: number;
@@ -67,6 +75,9 @@ interface Registro {
 
 const caminhoDoXml = (outputDir: string, chave: string) => join(outputDir, 'autorizacao', `${chave}.xml`);
 const caminhoDoPdf = (outputDir: string, chave: string) => join(outputDir, `danfse-${chave}.pdf`);
+
+/** XML mais novo que isto pode ser de uma emissão que ainda não chegou ao banco: não é órfã nem "não lido". */
+export const IDADE_MINIMA_DA_ORFA_MS = 60_000;
 
 type CamposDoXml = Pick<NotaListada, 'nNFSe' | 'competencia' | 'tomador' | 'documentoMascarado' | 'valor' | 'homologacao'>
   // No registro o nDPS vem do banco; o do XML só serve à órfã.
@@ -91,6 +102,12 @@ function dataReal(ano: string, mes: string, dia: string): boolean {
   return new Date(Date.UTC(+ano, +mes - 1, +dia)).toISOString().startsWith(`${ano}-${mes}-${dia}`);
 }
 
+// Acima de 2^53 o número sairia diferente do que está no XML.
+function inteiroSeguro(texto: string): number | null {
+  const numero = /^\d+$/.test(texto) ? Number(texto) : NaN;
+  return Number.isSafeInteger(numero) ? numero : null;
+}
+
 /** O parser do DANFSe devolve texto formatado para impressão; aqui volta a ser dado. */
 async function lerCamposDoXml(xml: string, chave: string): Promise<CamposDoXml> {
   const dados = await parseDanfse(xml);
@@ -99,7 +116,7 @@ async function lerCamposDoXml(xml: string, chave: string): Promise<CamposDoXml> 
   if (!data || !dataReal(data[3], data[2], data[1])) throw new Error('dCompet ausente ou inválida');
   return {
     nNFSe: dados.nNFSe,
-    ndps: /^\d+$/.test(dados.nDPS) ? Number(dados.nDPS) : null,
+    ndps: inteiroSeguro(dados.nDPS),
     competencia: `${data[3]}-${data[2]}`,
     // XML sem <toma> é válido.
     // O xml2js é mais estrito que o parser do DANFSe: se recusar, só o nome degrada.
@@ -118,11 +135,16 @@ async function lerCamposDoXml(xml: string, chave: string): Promise<CamposDoXml> 
 // não muda, inclusive a recusa (null), para um XML ruim avisar uma vez só.
 const jaLidos = new Map<string, { versao: string; campos: Promise<CamposDoXml | null> }>();
 
-async function lerXmlAutorizado(caminho: string, versao: string, chave: string): Promise<CamposDoXml | null> {
+async function lerXmlAutorizado(
+  caminho: string,
+  { real, info }: { real: string; info: Stats },
+  chave: string,
+): Promise<CamposDoXml | null> {
+  const versao = `${info.mtimeMs}:${info.size}`;
   const guardado = jaLidos.get(caminho);
   if (guardado?.versao === versao) return guardado.campos;
   // Falha de leitura (arquivo preso, permissão) fica fora do cache: pode passar sem o arquivo mudar.
-  const xml = await readFile(caminho, 'utf8');
+  const xml = await readFile(real, 'utf8');
   // Outra consulta pode ter começado o parse enquanto esta lia o arquivo.
   const emAndamento = jaLidos.get(caminho);
   if (emAndamento?.versao === versao) return emAndamento.campos;
@@ -132,6 +154,23 @@ async function lerXmlAutorizado(caminho: string, versao: string, chave: string):
   });
   jaLidos.set(caminho, { versao, campos });
   return campos;
+}
+
+// Recusas da listagem, que se repete a cada tela: um aviso por arquivo e versão.
+const xmlsAvisados = new Map<string, string>();
+const pdfsAvisados = new Map<string, string>();
+
+async function umaVez(avisados: Map<string, string>, caminho: string, avisarAgora: () => void): Promise<void> {
+  const info = await lstat(caminho).catch(() => null);
+  const versao = `${info?.mtimeMs}:${info?.size}`;
+  if (avisados.get(caminho) === versao) return;
+  avisados.set(caminho, versao);
+  avisarAgora();
+}
+
+// Os caches são por caminho: sem isto, arquivo apagado ficaria na memória até o painel fechar.
+function esquecer(cache: Map<string, unknown>, vistos: Set<string>): void {
+  for (const caminho of cache.keys()) if (!vistos.has(caminho)) cache.delete(caminho);
 }
 
 // Só ISO: data pura, ou data e hora com Z ou offset. Outro formato não se adivinha.
@@ -207,42 +246,60 @@ async function lerPontas(caminho: string, tamanho: number): Promise<Buffer> {
   }
 }
 
-// PDF já recusado e sem mudança: não relê nem avisa de novo a cada tela.
-const pdfsRuins = new Set<string>();
-
-async function temPdfEmCache(outputDir: string, chave: string): Promise<boolean> {
+async function temPdfEmCache(outputDir: string, chave: string, vistos: Set<string>): Promise<boolean> {
+  const caminho = caminhoDoPdf(outputDir, chave);
   try {
-    const achado = await localizarNaSaida(outputDir, caminhoDoPdf(outputDir, chave));
-    if (achado === 'recusado') avisar('PDF não usado', chave, RECUSADO);
-    if (achado === null || achado === 'recusado') return false;
-    const versao = `${achado.real}:${achado.info.mtimeMs}:${achado.info.size}`;
-    if (pdfsRuins.has(versao)) return false;
-    const inteiro = pdfInteiro(await lerPontas(achado.real, achado.info.size), chave);
-    if (!inteiro) pdfsRuins.add(versao);
-    return inteiro;
+    const achado = await localizarNaSaida(outputDir, caminho);
+    if (achado === null) return false;
+    vistos.add(caminho);
+    if (achado === 'recusado') {
+      await umaVez(pdfsAvisados, caminho, () => avisar('PDF não usado', chave, RECUSADO));
+      return false;
+    }
+    // Já recusado e sem mudança: não relê nem avisa de novo.
+    const corrompido = `corrompido ${achado.info.mtimeMs}:${achado.info.size}`;
+    if (pdfsAvisados.get(caminho) === corrompido) return false;
+    if (pdfInteiro(await lerPontas(achado.real, achado.info.size), chave)) return true;
+    pdfsAvisados.set(caminho, corrompido);
+    return false;
   } catch (err: unknown) {
-    avisar('PDF não usado', chave, err);
+    vistos.add(caminho);
+    await umaVez(pdfsAvisados, caminho, () => avisar('PDF não usado', chave, err));
     return false;
   }
 }
 
-async function montarNota(registro: Registro, outputDir: string): Promise<NotaListada | null> {
+/** Uma passada pela pasta de saída. */
+interface Varredura {
+  outputDir: string;
+  /** false: quem chama descarta temPdf, então os PDFs nem são abertos. */
+  comPdf: boolean;
+  /** Caminhos que existiam nesta passada. */
+  vistos: Set<string>;
+}
+
+async function montarNota(registro: Registro, { outputDir, comPdf, vistos }: Varredura): Promise<NotaListada | null> {
   const chave = registro.chave_acesso;
   let temXml = false;
   let doXml: CamposDoXml | null = null;
   // A chave vira nome de arquivo: só toca o disco com 50 dígitos.
   const chaveOk = chaveAcessoValida(chave);
   if (chaveOk) {
+    const caminho = caminhoDoXml(outputDir, chave);
     try {
-      const achado = await localizarNaSaida(outputDir, caminhoDoXml(outputDir, chave));
+      const achado = await localizarNaSaida(outputDir, caminho);
+      if (achado !== null) vistos.add(caminho);
       if (achado === 'recusado') {
-        avisar('XML não usado', chave, RECUSADO);
+        await umaVez(xmlsAvisados, caminho, () => avisar('XML não usado', chave, RECUSADO));
       } else if (achado) {
         temXml = true;
-        doXml = await lerXmlAutorizado(achado.real, `${achado.info.mtimeMs}:${achado.info.size}`, chave);
+        doXml = await lerXmlAutorizado(caminho, achado, chave);
       }
     } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') avisar('XML não usado', chave, err);
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        vistos.add(caminho);
+        await umaVez(xmlsAvisados, caminho, () => avisar('XML não usado', chave, err));
+      }
     }
   }
 
@@ -270,7 +327,7 @@ async function montarNota(registro: Registro, outputDir: string): Promise<NotaLi
     homologacao: doXml?.homologacao ?? false,
     idVenda: registro.id_venda,
     temXml,
-    temPdf: chaveOk && await temPdfEmCache(outputDir, chave),
+    temPdf: comPdf && chaveOk && await temPdfEmCache(outputDir, chave, vistos),
   };
 }
 
@@ -289,85 +346,106 @@ function lerRegistros(dbPath: string): Registro[] {
   }
 }
 
-// Pasta ausente é lista vazia; outra falha sobe, e quem chama sinaliza que não procurou.
 async function nomesDosXmls(outputDir: string): Promise<string[]> {
-  try {
-    const nomes = await readdir(join(outputDir, 'autorizacao'));
-    return nomes.filter((nome) => nome.toLowerCase().endsWith('.xml')).sort();
-  } catch (err: unknown) {
-    const { code } = err as NodeJS.ErrnoException;
-    if (code === 'ENOTDIR') console.warn('[notas] um pedaço do caminho na pasta de saída é arquivo, não pasta');
-    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
-    throw err;
-  }
+  const nomes = await readdir(join(outputDir, 'autorizacao'));
+  return nomes.filter((nome) => nome.toLowerCase().endsWith('.xml')).sort();
 }
 
-// Um aviso por arquivo: a listagem repete a cada tela.
-const nomesAvisados = new Set<string>();
+function motivoSemBusca(err: unknown): string {
+  const { code } = err as NodeJS.ErrnoException;
+  if (code === 'ENOENT') return 'pasta autorizacao/ não existe';
+  if (code === 'ENOTDIR') return 'autorizacao não é uma pasta';
+  return `não foi possível listar autorizacao/ (${code ?? 'erro desconhecido'})`;
+}
 
 type Orfa = NotaOrfa & { competencia: string };
 
-async function montarOrfa(outputDir: string, nome: string): Promise<Orfa | null> {
+/** null: não é candidata agora (recém-escrita ou sumiu). 'nao-lido': é, mas não deu para usar. */
+async function montarOrfa(
+  nome: string,
+  varredura: Varredura,
+  idadeMinimaMs: number,
+): Promise<Orfa | 'nao-lido' | null> {
+  const { outputDir, comPdf, vistos } = varredura;
+  const caminho = join(outputDir, 'autorizacao', nome);
   const chave = nome.slice(0, -'.xml'.length);
-  if (!chaveAcessoValida(chave) || nome !== `${chave}.xml`) {
-    const caminho = join(outputDir, 'autorizacao', nome);
-    if (!nomesAvisados.has(caminho)) {
-      nomesAvisados.add(caminho);
-      console.warn(mascararDocumentos(`[notas] XML ignorado, nome não é <chave de 50 dígitos>.xml: ${nome}`));
-    }
-    return null;
-  }
+  vistos.add(caminho);
   try {
-    const achado = await localizarNaSaida(outputDir, caminhoDoXml(outputDir, chave));
-    if (achado === 'recusado') avisar('XML de órfã não usado', chave, RECUSADO);
-    if (achado === null || achado === 'recusado') return null;
+    const { mtimeMs } = await lstat(caminho);
+    // Em módulo: data muito no futuro (relógio errado) não esconde o arquivo para sempre.
+    if (Math.abs(Date.now() - mtimeMs) < idadeMinimaMs) return null;
+    if (!chaveAcessoValida(chave)) {
+      await umaVez(xmlsAvisados, caminho, () => {
+        console.warn(mascararDocumentos(`[notas] XML ignorado, nome não é <chave de 50 dígitos>.xml: ${nome}`));
+      });
+      return 'nao-lido';
+    }
+    const achado = await localizarNaSaida(outputDir, caminho);
+    if (achado === null) return null;
+    if (achado === 'recusado') {
+      await umaVez(xmlsAvisados, caminho, () => avisar('XML de órfã não usado', chave, RECUSADO));
+      return 'nao-lido';
+    }
     // O leitor já recusa e avisa: chave divergente, XML ilegível e sem competência.
-    const doXml = await lerXmlAutorizado(achado.real, `${achado.info.mtimeMs}:${achado.info.size}`, chave);
-    if (!doXml) return null;
+    const doXml = await lerXmlAutorizado(caminho, achado, chave);
+    if (!doXml) return 'nao-lido';
     const { competencia, ndps, nNFSe, tomador, valor, homologacao } = doXml;
     return {
       competencia, chave, ndps, nNFSe, tomador, valor, homologacao,
       temXml: true,
-      temPdf: await temPdfEmCache(outputDir, chave),
+      temPdf: comPdf && await temPdfEmCache(outputDir, chave, vistos),
     };
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') avisar('XML de órfã não usado', chave, err);
-    return null;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    await umaVez(xmlsAvisados, caminho, () => avisar('XML de órfã não usado', nome, err));
+    return 'nao-lido';
   }
 }
 
-async function lerNotas(dbPath: string, outputDir: string) {
+interface OpcoesDeLeitura {
+  comPdf: boolean;
+  idadeMinimaOrfaMs: number;
+}
+
+async function lerNotas(dbPath: string, outputDir: string, { comPdf, idadeMinimaOrfaMs }: OpcoesDeLeitura) {
+  const varredura: Varredura = { outputDir, comPdf, vistos: new Set() };
   // A busca de órfãs é um alerta: se falhar, o Fechamento sai assim mesmo e diz que não procurou.
   let nomes: string[] = [];
-  let orfasIndisponiveis = false;
+  let orfasIndisponiveis: string | undefined;
   try {
     // Antes do banco, o que reduz a chance de uma emissão em andamento aparecer como órfã.
     nomes = await nomesDosXmls(outputDir);
   } catch (err: unknown) {
-    orfasIndisponiveis = true;
-    const motivo = err instanceof Error ? err.message : String(err);
-    console.warn(mascararDocumentos(`[notas] autorizacao não listada, órfãs não procuradas: ${motivo}`));
+    orfasIndisponiveis = motivoSemBusca(err);
+    // Pasta ausente é normal antes da primeira emissão: a tela avisa, o terminal não precisa.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn(mascararDocumentos(`[notas] órfãs não procuradas: ${orfasIndisponiveis}. ${String(err)}`));
+    }
   }
   const registros = lerRegistros(dbPath);
   const notas: NotaListada[] = [];
   for (const registro of registros) {
-    const nota = await montarNota(registro, outputDir);
+    const nota = await montarNota(registro, varredura);
     if (nota) notas.push(nota);
   }
-  const noBanco = new Set(registros.map((registro) => `${registro.chave_acesso}.xml`));
-  const orfas: Orfa[] = [];
+  // Pela chave, não pelo nome do arquivo: <chave>.XML de Nota registrada não é órfã.
+  const noBanco = new Set(registros.map((registro) => registro.chave_acesso));
+  const orfas = new Map<string, Orfa>();
+  let xmlsNaoLidos = 0;
   for (const nome of nomes) {
-    if (noBanco.has(nome)) continue;
-    const orfa = await montarOrfa(outputDir, nome);
-    if (orfa) orfas.push(orfa);
+    if (noBanco.has(nome.slice(0, -'.xml'.length))) continue;
+    const orfa = await montarOrfa(nome, varredura, idadeMinimaOrfaMs);
+    if (orfa === 'nao-lido') xmlsNaoLidos++;
+    // Por chave: .xml e .XML da mesma Nota (Linux) são uma órfã só.
+    else if (orfa) orfas.set(orfa.chave, orfa);
   }
+  esquecer(jaLidos, varredura.vistos);
+  esquecer(xmlsAvisados, varredura.vistos);
+  // Sem olhar os PDFs não dá para saber quais sumiram.
+  if (comPdf) esquecer(pdfsAvisados, varredura.vistos);
+  const falhas: FalhasDaBusca = { xmlsNaoLidos, ...(orfasIndisponiveis && { orfasIndisponiveis }) };
   // Sem data não há mês: o que ficou de fora é contado para o Fechamento inteiro.
-  return {
-    notas,
-    orfas,
-    foraDoTotal: registros.length - notas.length,
-    ...(orfasIndisponiveis && { orfasIndisponiveis }),
-  };
+  return { notas, orfas: [...orfas.values()], foraDoTotal: registros.length - notas.length, falhas };
 }
 
 // Homologação não tem valor fiscal. Soma em centavos para o total não carregar resíduo binário.
@@ -380,8 +458,9 @@ function fechar(notas: NotaListada[]): { total: number; quantidade: number } {
 export async function listarCompetencias(
   dbPath: string,
   outputDir: string,
-): Promise<{ competencias: CompetenciaResumo[]; foraDoTotal: number; orfasIndisponiveis?: boolean }> {
-  const { notas, orfas, ...doBanco } = await lerNotas(dbPath, outputDir);
+  idadeMinimaOrfaMs = IDADE_MINIMA_DA_ORFA_MS,
+): Promise<{ competencias: CompetenciaResumo[]; foraDoTotal: number } & FalhasDaBusca> {
+  const { notas, orfas, foraDoTotal, falhas } = await lerNotas(dbPath, outputDir, { comPdf: false, idadeMinimaOrfaMs });
   const meses = [...new Set([...notas, ...orfas].map((item) => item.competencia))];
   const competencias = meses
     .sort((a, b) => b.localeCompare(a))
@@ -394,19 +473,23 @@ export async function listarCompetencias(
         orfas: orfas.filter((orfa) => orfa.competencia === competencia).length,
       };
     });
-  return { competencias, ...doBanco };
+  return { competencias, foraDoTotal, ...falhas };
 }
 
-export async function notasDaCompetencia(dbPath: string, outputDir: string, competencia: string) {
-  const lidas = await lerNotas(dbPath, outputDir);
+export async function notasDaCompetencia(
+  dbPath: string,
+  outputDir: string,
+  competencia: string,
+  idadeMinimaOrfaMs = IDADE_MINIMA_DA_ORFA_MS,
+) {
+  const lidas = await lerNotas(dbPath, outputDir, { comPdf: true, idadeMinimaOrfaMs });
   const notas = lidas.notas.filter((nota) => nota.competencia === competencia);
   const orfas: NotaOrfa[] = lidas.orfas
     .filter((orfa) => orfa.competencia === competencia)
     .sort((a, b) => (a.ndps ?? 0) - (b.ndps ?? 0))
     .map(({ competencia: _, ...orfa }) => orfa);
   // Só as Notas entram em fechar(): órfã nunca é somada.
-  const { orfasIndisponiveis } = lidas;
-  return { competencia, notas, orfas, ...fechar(notas), ...(orfasIndisponiveis && { orfasIndisponiveis }) };
+  return { competencia, notas, orfas, ...fechar(notas), ...lidas.falhas };
 }
 
 /** Recusa de entrega de um arquivo da Nota; a mensagem vai para a tela. */

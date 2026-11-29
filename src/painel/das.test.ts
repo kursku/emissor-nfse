@@ -386,7 +386,7 @@ test('o cartão mantém a condição da estimativa escrita', () => {
   assert.match(html, /Conferência do DAS \(estimativa\)/);
   assert.match(html, /guia deste mês[^<]*regime de competência[^<]*regime de caixa/);
   // O DOM falso dos outros testes não vê a marcação nem a chamada que fica fora do recorte.
-  assert.match(html, /mes\.notas\.filter\(n => n\.valor == null && !n\.homologacao\)\.length\)/);
+  assert.match(html, /mes\.notas\.filter\(n => n\.valor == null && !n\.homologacao\)\.length, mes\.orfas, foraDoTotal\)/);
   assert.match(html, /<p class="das-resultado" id="das-resultado">/);
   assert.match(html, /id="das-anuncio" role="status" aria-live="polite"/);
   assert.match(html, /<p class="das-lida" id="das-lida"><\/p>/);
@@ -409,4 +409,61 @@ test('o painel serve o módulo do DAS como JavaScript', async () => {
   } finally {
     server.close();
   }
+});
+
+const ORFA = { homologacao: false };
+
+test('órfã de produção suspende o veredito, mesmo com a guia batendo', () => {
+  const c = cartao(memoria().storage);
+  c.el('das-aliquota').value = '6';
+  c.el('das-guia').value = '600';
+  c.mostrarDas(10000, true, false, 0, [ORFA]);
+
+  const resultado = c.el('das-resultado');
+  assert.equal(resultado.dataset.veredito, '');
+  assert.equal(
+    resultado.textContent.replace(/\u00a0/g, ' '),
+    'DAS esperado (estimativa): R$ 600,00. Diferença (guia − esperado): R$ 0,00. 1 Nota(s) fora do banco nesta competência; sem veredito.',
+  );
+
+  c.mostrarDas(10000, true, false, 1, [ORFA, ORFA]);
+  assert.match(
+    resultado.textContent,
+    /Total incompleto: 1 Nota\(s\) sem valor fora da soma; 2 Nota\(s\) fora do banco nesta competência; sem veredito\.$/,
+  );
+});
+
+test('órfã de homologação e Nota sem data não suspendem o veredito; a sem data ganha uma linha', () => {
+  const c = cartao(memoria().storage);
+  c.el('das-aliquota').value = '6';
+  c.el('das-guia').value = '600';
+  c.mostrarDas(10000, true, false, 0, [{ homologacao: true }], 2);
+
+  assert.equal(c.el('das-resultado').dataset.veredito, 'confere');
+  assert.equal(c.el('das-fora').hidden, false);
+  assert.equal(c.el('das-fora').textContent, '2 Nota(s) sem data válida podem pertencer a este mês.');
+
+  c.mostrarDas(10000, true, false, 0);
+  assert.equal(c.el('das-fora').hidden, true);
+});
+
+test('mês só de órfãs diz que elas estão fora do banco, não que não há Notas', () => {
+  const c = cartao(memoria().storage);
+  c.mostrarDas(0, false, false, 0, [ORFA, { homologacao: true }]);
+
+  assert.equal(
+    c.el('das-resultado').textContent,
+    'Nenhuma Nota no banco nesta competência; 2 fora do banco, não somada(s).',
+  );
+});
+
+test('a ressalva das Notas sem data é falada junto com o resultado', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const c = cartao(memoria().storage);
+  c.el('das-aliquota').value = '6';
+  c.el('das-guia').value = '600';
+  c.mostrarDas(10000, true, false, 0, [], 1);
+  t.mock.timers.tick(500);
+
+  assert.match(c.el('das-anuncio').textContent, /confere\..*1 Nota\(s\) sem data válida podem pertencer a este mês\.$/);
 });
