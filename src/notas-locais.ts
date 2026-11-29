@@ -307,8 +307,51 @@ interface Varredura {
   raizReal: () => Promise<string>;
 }
 
-async function montarNota(registro: Registro, { outputDir, vistos, raizReal }: Varredura): Promise<NotaListada | null> {
-  const chave = registro.chave_acesso;
+/** Chave do banco com espaços ou "NFS" na frente vira a de 50 dígitos; o que não chega a isso fica como está. */
+function chaveCanonica(bruta: string): string {
+  const chave = String(bruta).trim().replace(/^NFS(?=\d{50}$)/, '');
+  return chaveAcessoValida(chave) ? chave : bruta;
+}
+
+// A listagem repete a cada tela: cada aviso sai uma vez.
+const avisosDeChave = new Set<string>();
+
+function avisarChaveDoBanco(motivo: string, chave: string): void {
+  const aviso = `[notas] ${motivo}, chave ${chave}`;
+  if (avisosDeChave.has(aviso)) return;
+  avisosDeChave.add(aviso);
+  console.warn(aviso);
+}
+
+/**
+ * Cada chave é usada por uma linha só: a de chave exata ou, na falta, a primeira fora do padrão.
+ * As outras ficam como estão no banco, em vez de somar o mesmo XML duas vezes.
+ */
+function donasDasChaves(registros: Registro[]): Map<string, Registro> {
+  const donas = new Map<string, Registro>();
+  for (const registro of registros) {
+    const chave = chaveCanonica(registro.chave_acesso);
+    if (!donas.has(chave) || registro.chave_acesso === chave) donas.set(chave, registro);
+  }
+  return donas;
+}
+
+function chaveDaLinha(registro: Registro, donas: Map<string, Registro>): string {
+  const chave = chaveCanonica(registro.chave_acesso);
+  if (chave === registro.chave_acesso) return chave;
+  if (donas.get(chave) !== registro) {
+    avisarChaveDoBanco('chave repetida no banco; linha fora do padrão mantida com os dados do banco', chave);
+    return registro.chave_acesso;
+  }
+  avisarChaveDoBanco('chave fora do padrão no banco; usada a forma de 50 dígitos', chave);
+  return chave;
+}
+
+async function montarNota(
+  registro: Registro,
+  chave: string,
+  { outputDir, vistos, raizReal }: Varredura,
+): Promise<NotaListada | null> {
   let temXml = false;
   let doXml: CamposDoXml | null = null;
   // A chave vira nome de arquivo: só toca o disco com 50 dígitos.
@@ -386,12 +429,6 @@ async function nomesDosXmls(outputDir: string): Promise<{ nomes: string[] } | { 
   return { nomes: nomes.filter((nome) => nome.toLowerCase().endsWith('.xml')).sort() };
 }
 
-// Só para achar o arquivo da Nota na busca de órfãs: a linha continua mostrando o que está no banco.
-function chaveCanonica(bruta: string): string {
-  const texto = String(bruta).trim();
-  return /^NFS\d{50}$/.test(texto) ? texto.slice(3) : texto;
-}
-
 function motivoSemBusca(err: unknown): string {
   const { code } = err as NodeJS.ErrnoException;
   if (code === 'ENOENT') return 'pasta autorizacao/ não existe';
@@ -466,17 +503,17 @@ async function lerNotas(dbPath: string, outputDir: string, idadeMinimaOrfaMs: nu
     console.warn(mascararDocumentos(`[notas] órfãs não procuradas: ${orfasIndisponiveis}${detalhe}`));
   }
   const registros = lerRegistros(dbPath);
+  const donas = donasDasChaves(registros);
   const notas: NotaListada[] = [];
   for (const registro of registros) {
-    const nota = await montarNota(registro, varredura);
+    const nota = await montarNota(registro, chaveDaLinha(registro, donas), varredura);
     if (nota) notas.push(nota);
   }
   // Pela chave, não pelo nome do arquivo: <chave>.XML de Nota registrada não é órfã.
-  const noBanco = new Set(registros.map((registro) => chaveCanonica(registro.chave_acesso)));
   const orfas = new Map<string, Orfa>();
   let xmlsNaoLidos = 0;
   for (const nome of nomes) {
-    if (noBanco.has(nome.slice(0, -'.xml'.length))) continue;
+    if (donas.has(nome.slice(0, -'.xml'.length))) continue;
     const orfa = await montarOrfa(nome, varredura, idadeMinimaOrfaMs);
     if (orfa === 'nao-lido') xmlsNaoLidos++;
     // Por chave: .xml e .XML da mesma Nota (Linux) são uma órfã só.

@@ -1398,35 +1398,142 @@ test("autorizacao que é junction para outra pasta da saída não é varrida", a
   });
 });
 
-test("chave do banco com espaços ou prefixo NFS não vira órfã nem muda a linha", async () => {
-  const comEspacos = ` ${"6".repeat(50)} `;
-  const comPrefixo = `NFS${"7".repeat(50)}`;
-  await comNotas(
-    async ({ base }) => {
-      const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+/**
+ * Notas com a chave do banco fora do padrão. registrarNota recusa essas formas (só um banco
+ * mexido à mão as tem), então entram com uma chave válida e são trocadas por SQL.
+ */
+function comChavesTortas(dbPath: string, linhas: Array<[bruta: string, emitidaEm: string, valor: number]>): void {
+  initDb(dbPath);
+  linhas.forEach(([, emitidaEm, valor], i) => {
+    nota(`venda-torta-${i}`, String(i + 1).repeat(50), i + 1, emitidaEm, valor, "Venda", "52998224725");
+  });
+  const db = new DatabaseSync(dbPath);
+  const trocar = db.prepare("UPDATE notas SET chave_acesso = ? WHERE chave_acesso = ?");
+  linhas.forEach(([bruta], i) => trocar.run(bruta, String(i + 1).repeat(50)));
+  db.close();
+}
 
-      assert.deepEqual(body.orfas, []);
-      assert.equal(body.xmlsNaoLidos, 0);
-      assert.deepEqual(body.notas.map((n: any) => [n.chave, n.temXml, n.valor]), [
-        [" 66666666666666666666666666666666666666666666666666 ", false, 10],
-        ["NFS77777777777777777777777777777777777777777777777777", false, 20],
+const SEIS = "66666666666666666666666666666666666666666666666666";
+const SETE = "77777777777777777777777777777777777777777777777777";
+
+test("chave com prefixo NFS no banco: a Nota vai para o mês do XML, uma vez só, e não é órfã", async () => {
+  await comNotas(
+    async ({ base, outputDir }) => {
+      await writeFile(join(outputDir, `danfse-${SEIS}.pdf`), "%PDF sintetico %%EOF");
+
+      const avisos = await comAvisos(async () => {
+        for (let vez = 0; vez < 2; vez++) {
+          const agosto = (await json(`${base}/api/notas?competencia=2026-08`)).body;
+          assert.deepEqual(
+            agosto.notas.map((n: any) => [n.chave, n.competenciaEstimada, n.valor, n.temXml, n.temPdf]),
+            [[SEIS, false, 500, true, true]],
+          );
+          assert.deepEqual(agosto.orfas, []);
+          assert.equal(agosto.total, 500);
+        }
+        assert.deepEqual((await json(`${base}/api/notas/competencias`)).body.competencias, [
+          { competencia: "2026-08", total: 500, quantidade: 1, estimada: false, orfas: 0 },
+        ]);
+        // O botão da linha usa a chave mostrada.
+        assert.equal((await fetch(`${base}/api/notas/${SEIS}/xml`)).status, 200);
+      });
+
+      assert.deepEqual(avisos, [
+        `[notas] chave fora do padrão no banco; usada a forma de 50 dígitos, chave ${SEIS}`,
       ]);
-      assert.equal(body.total, 30);
     },
     async (dbPath, outputDir) => {
-      initDb(dbPath);
-      nota("venda-espacos", CHAVE_A, 1, "2026-08-01T15:00:00.000Z", 10, "Venda", "52998224725");
-      nota("venda-prefixo", CHAVE_B, 2, "2026-08-02T15:00:00.000Z", 20, "Venda", "52998224725");
-      // registrarNota recusa essas formas: só um banco mexido à mão as tem.
-      const db = new DatabaseSync(dbPath);
-      const trocar = db.prepare("UPDATE notas SET chave_acesso = ? WHERE chave_acesso = ?");
-      trocar.run(comEspacos, CHAVE_A);
-      trocar.run(comPrefixo, CHAVE_B);
-      db.close();
+      comChavesTortas(dbPath, [[`NFS${SEIS}`, "2026-09-01T15:00:00.000Z", 20]]);
       await mkdir(join(outputDir, "autorizacao"));
-      for (const chave of ["6".repeat(50), "7".repeat(50)]) await gravarXml(outputDir, orfaDe(chave, "2026-08-20"));
+      await gravarXml(outputDir, orfaDe(SEIS, "2026-08-20"));
     },
   );
+});
+
+test("XML de homologação atrás de chave com espaços leva o selo e não é somado", async () => {
+  await comNotas(
+    async ({ base }) => {
+      await comAvisos(async () => {
+        const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+
+        assert.deepEqual(body.notas.map((n: any) => [n.chave, n.homologacao, n.valor]), [[SETE, true, 500]]);
+        assert.deepEqual(body.orfas, []);
+        assert.equal(body.total, 0);
+        assert.equal(body.quantidade, 0);
+      });
+    },
+    async (dbPath, outputDir) => {
+      comChavesTortas(dbPath, [[` ${SETE} `, "2026-08-02T15:00:00.000Z", 20]]);
+      await mkdir(join(outputDir, "autorizacao"));
+      await gravarXml(outputDir, orfaDe(SETE, "2026-08-20", { tpAmb: "2" }));
+    },
+  );
+});
+
+test("chave que não chega a 50 dígitos fica como está no banco, com os dados dele", async () => {
+  const curtaComEspacos = ` ${"6".repeat(49)} `;
+  const curtaComPrefixo = `NFS${"7".repeat(49)}`;
+  await comNotas(
+    async ({ base }) => {
+      const avisos = await comAvisos(async () => {
+        const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+
+        assert.deepEqual(
+          body.notas.map((n: any) => [n.chave, n.competenciaEstimada, n.temXml, n.valor]),
+          [
+            [" 6666666666666666666666666666666666666666666666666 ", true, false, 10],
+            ["NFS7777777777777777777777777777777777777777777777777", true, false, 20],
+          ],
+        );
+        assert.equal(body.total, 30);
+      });
+      assert.ok(!avisos.some((aviso) => aviso.includes("fora do padrão")));
+    },
+    async (dbPath) => {
+      comChavesTortas(dbPath, [
+        [curtaComEspacos, "2026-08-01T15:00:00.000Z", 10],
+        [curtaComPrefixo, "2026-08-02T15:00:00.000Z", 20],
+      ]);
+    },
+  );
+});
+
+test("duas linhas para a mesma chave: o XML é somado uma vez, e a outra fica com os dados do banco", async () => {
+  // Com a linha de chave exata, ela é a dona do XML; só com linhas tortas, a primeira.
+  for (const [dona, outra] of [[SEIS, ` ${SEIS} `], [`NFS${SEIS}`, ` ${SEIS} `]]) {
+    await comNotas(
+      async ({ base }) => {
+        const avisos = await comAvisos(async () => {
+          for (let vez = 0; vez < 2; vez++) {
+            const agosto = (await json(`${base}/api/notas?competencia=2026-08`)).body;
+            assert.deepEqual(agosto.notas.map((n: any) => [n.chave, n.valor]), [[SEIS, 500]]);
+            assert.equal(agosto.total, 500);
+            assert.deepEqual(agosto.orfas, []);
+          }
+          const setembro = (await json(`${base}/api/notas?competencia=2026-09`)).body;
+          assert.deepEqual(
+            setembro.notas.map((n: any) => [n.chave, n.valor, n.competenciaEstimada, n.temXml]),
+            [[outra, 30, true, false]],
+          );
+        });
+        // O aviso é um por processo: a segunda volta do laço não o repete.
+        assert.ok(avisos.filter((aviso) => aviso.includes("repetida")).length <= 1);
+        if (dona === SEIS) {
+          assert.deepEqual(avisos.filter((aviso) => aviso.includes("repetida")), [
+            `[notas] chave repetida no banco; linha fora do padrão mantida com os dados do banco, chave ${SEIS}`,
+          ]);
+        }
+      },
+      async (dbPath, outputDir) => {
+        comChavesTortas(dbPath, [
+          [dona, "2026-08-02T15:00:00.000Z", 20],
+          [outra, "2026-09-02T15:00:00.000Z", 30],
+        ]);
+        await mkdir(join(outputDir, "autorizacao"));
+        await gravarXml(outputDir, orfaDe(SEIS, "2026-08-20"));
+      },
+    );
+  }
 });
 
 test("o mês só confere os PDFs dele, e trocar de mês não repete o aviso", async () => {
