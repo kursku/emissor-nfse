@@ -283,3 +283,29 @@ test("conferencia inclui dCompet informado", async () => {
 });
 
 test.after(() => rmSync(outputDir, { recursive: true, force: true }));
+
+test("avulsa: resposta só com alerta não rejeita a Venda; sem XML vai para a_verificar", async () => {
+  const marcas: string[] = [];
+  await assert.rejects(
+    executarEmissaoAvulsa(nota, {
+      ambiente: 1,
+      outputDir,
+      agora: () => new Date("2026-12-02T12:00:00Z"),
+      log: () => {},
+      initDb: () => {},
+      proximoNDPS: () => 7,
+      buscarNotaPorVenda: () => undefined,
+      criarEReservarEmissao: () => ({
+        id: 1, id_venda: nota.idVenda, ndps: 7, estado: "reservada", chave_acesso: null,
+        criada_em: "2026-12-02T12:00:00Z", atualizada_em: "2026-12-02T12:00:00Z",
+      }),
+      buscarChaveNoXmlPorNdps: () => null,
+      marcarTentativaAveriguar: () => { marcas.push("averiguar"); },
+      marcarTentativaRejeitada: () => { marcas.push("rejeitada"); },
+      concluirEmissao: () => { marcas.push("concluir"); },
+      emitirNfse: async () => ({ alertas: [{ codigo: "E0001" }] }),
+    }),
+    /Chave de acesso ausente/,
+  );
+  assert.deepEqual(marcas, ["averiguar"]);
+});

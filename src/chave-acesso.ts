@@ -31,13 +31,14 @@ export function chaveAcessoValida(valor: unknown): valor is string {
 
 /**
  * A biblioteca usa chNFSe em algumas respostas e chaveAcesso em outras.
- * Algumas versões ainda envolvem a resposta HTTP em `response`.
+ * Algumas versões ainda envolvem a resposta HTTP em `response`, ou em `response.data`.
  */
 export function extrairChaveAcesso(resultado: unknown): string | null {
   const raiz = comoRegistro(resultado);
   if (!raiz) return null;
 
-  const objetos = [raiz, comoRegistro(raiz.response)];
+  const resposta = comoRegistro(raiz.response);
+  const objetos = [raiz, resposta, comoRegistro(resposta?.data)];
   for (const objeto of objetos) {
     if (!objeto) continue;
     for (const nome of ["chNFSe", "chaveAcesso"] as const) {
@@ -50,6 +51,7 @@ export function extrairChaveAcesso(resultado: unknown): string | null {
 function valorNaoVazio(valor: unknown): boolean {
   if (valor === null || valor === undefined) return false;
   if (typeof valor === "boolean") return valor;
+  if (typeof valor === "number") return valor !== 0;
   if (typeof valor === "string") return valor.trim() !== "";
   if (Array.isArray(valor)) return valor.length > 0;
   if (typeof valor === "object") return Object.keys(valor).length > 0;
@@ -77,6 +79,11 @@ function campoIndicaErro(nome: string): boolean {
   ].includes(normalizado);
 }
 
+/** Ramos informativos da resposta: nada dentro deles prova recusa. */
+export function ehRamoDeAviso(nome: string): boolean {
+  return /^(alertas?|avisos?)$/i.test(nome);
+}
+
 function mensagemRejeicao(codigos: readonly string[]): string {
   if (codigos.length > 0) return `Resposta rejeitada pela SEFIN; códigos: ${codigos.join(", ")}.`;
   return "Resposta rejeitada pela SEFIN; conciliação manual necessária.";
@@ -85,28 +92,36 @@ function mensagemRejeicao(codigos: readonly string[]): string {
 /** Classifica a resposta antes de permitir qualquer fallback em arquivo. */
 export function classificarRespostaEmissao(resultado: unknown): DecisaoRespostaEmissao {
   const codigos = new Set<string>();
+  const codigosDeRecusa = new Set<string>();
   let rejeitada = false;
   const visitados = new WeakSet<object>();
 
-  const visitar = (valor: unknown, nome?: string): void => {
+  const visitar = (valor: unknown, nome?: string, dentroDeAviso = false): void => {
+    const emAviso = dentroDeAviso || (nome !== undefined && ehRamoDeAviso(nome));
     if (typeof valor === "string") {
-      for (const codigo of valor.match(CODIGO_SEFIN_RE) ?? []) codigos.add(codigo.toUpperCase());
+      for (const codigo of valor.match(CODIGO_SEFIN_RE) ?? []) {
+        codigos.add(codigo.toUpperCase());
+        if (!emAviso) codigosDeRecusa.add(codigo.toUpperCase());
+      }
     }
-    if (nome?.toLowerCase() === "cstat" && valorNaoVazio(valor) && String(valor).trim() !== "100") {
-      rejeitada = true;
-    }
-    if (nome !== undefined && campoIndicaErro(nome) && valorNaoVazio(valor)) rejeitada = true;
-    if (nome?.toLowerCase() === "codigo" && typeof valor === "string" && /^E\d{4}$/i.test(valor.trim())) {
-      rejeitada = true;
+    // A SEFIN autoriza com alertas: eles não rejeitam, ou o Retry abriria sobre uma Nota que existe.
+    if (!emAviso) {
+      if (nome?.toLowerCase() === "cstat" && valorNaoVazio(valor) && !["100", "0"].includes(String(valor).trim())) {
+        rejeitada = true;
+      }
+      if (nome !== undefined && campoIndicaErro(nome) && valorNaoVazio(valor)) rejeitada = true;
+      if (nome?.toLowerCase() === "codigo" && typeof valor === "string" && /^E\d{4}$/i.test(valor.trim())) {
+        rejeitada = true;
+      }
     }
     if (typeof valor !== "object" || valor === null) return;
     if (visitados.has(valor)) return;
     visitados.add(valor);
     if (Array.isArray(valor)) {
-      for (const item of valor) visitar(item);
+      for (const item of valor) visitar(item, undefined, emAviso);
       return;
     }
-    for (const [chave, item] of Object.entries(valor)) visitar(item, chave);
+    for (const [chave, item] of Object.entries(valor)) visitar(item, chave, emAviso);
   };
 
   visitar(resultado);
@@ -118,8 +133,8 @@ export function classificarRespostaEmissao(resultado: unknown): DecisaoRespostaE
   if (rejeitada) {
     return {
       estado: "rejeitada",
-      mensagem: mensagemRejeicao([...codigos]),
-      codigos: [...codigos],
+      mensagem: mensagemRejeicao([...codigosDeRecusa]),
+      codigos: [...codigosDeRecusa],
     };
   }
 

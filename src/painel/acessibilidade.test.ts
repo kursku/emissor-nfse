@@ -421,18 +421,21 @@ test('Emitir nunca manda um segundo pedido enquanto o primeiro está em curso', 
   let acionados = 0;
   const btn = botaoFalso();
   const nos: Record<string, any> = { 'btn-emitir': btn };
-  const el = (id: string) => (nos[id] ??= { textContent: '', className: '', addEventListener() {} });
+  const el = (id: string) => (nos[id] ??= {
+    textContent: '', className: '', addEventListener() {}, dataset: {}, closest: () => ({ hidden: false }),
+  });
   const respostas: Array<() => void> = [];
   let confirmacoes = 0;
   let aceitar = true;
   let enviar!: (e: object) => Promise<void>;
   new Function(
-    'localStorage', 'window',
+    'localStorage', 'window', 'esperaDoReanuncio',
     'form', 'modoSimulacao', 'emissaoPermitida', 'alert', 'confirm', 'document', 'FormData', 'fetch', 'brl', 'painelToken', 'carregarResumo', 'carregarPayload',
     trecho('let emissaoEmCurso', '// --- Init ---').replace("await import('/painel-payload.mjs')", 'await carregarPayload()'),
   )(
     { getItem: () => null, setItem() {}, removeItem() {} },
     { addEventListener() {} },
+    {},
     { addEventListener: (_tipo: string, ouvinte: typeof enviar) => { enviar = ouvinte; } },
     false,
     true,
@@ -485,19 +488,22 @@ test('Emitir nunca manda um segundo pedido enquanto o primeiro está em curso', 
 
 test('em simulação o formulário não manda pedido nenhum', async () => {
   let pedidos = 0;
+  let alertas = 0;
   let barrado = false;
   let enviar!: (e: object) => Promise<void>;
-  new Function('form', 'modoSimulacao', 'alert', 'fetch', 'document', 'localStorage', 'window', trecho('let emissaoEmCurso', '// --- Init ---'))(
+  new Function('form', 'modoSimulacao', 'alert', 'fetch', 'document', 'localStorage', 'window', 'emissaoPermitida', 'configLida', trecho('let emissaoEmCurso', '// --- Init ---'))(
     { addEventListener: (_tipo: string, ouvinte: typeof enviar) => { enviar = ouvinte; } },
     true,
-    () => {},
+    () => { alertas++; },
     () => { pedidos++; },
     { getElementById: () => ({ addEventListener() {} }) },
     { getItem: () => null },
     { addEventListener() {} },
+    false,
+    true,
   );
   await enviar({ preventDefault: () => { barrado = true; } });
-  assert.deepEqual([barrado, pedidos], [true, 0]);
+  assert.deepEqual([barrado, pedidos, alertas], [true, 0, 1]);
 });
 
 test('o botão em curso continua com cara de ocupado', () => {

@@ -1,5 +1,5 @@
 /** Classe de resultado devolvida por POST /api/emitir: SEFIN sempre falsa, banco temporário. */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { createPainelApp, PAINEL_TOKEN_HEADER } from './server.js';
 import type { PainelDependencies } from './server.js';
 import { ConflitoEmissaoError, initDb } from '../store.js';
 import { ErroAntesDoEnvio } from '../emissao-erros.js';
+import { buscarChaveNoXmlPorNdps } from '../chave-acesso.js';
 
 const PEDIDO = {
   vServ: 100,
@@ -144,6 +145,58 @@ test('incerta: forma solta de erro, sem código, não libera Retry: a Venda vai 
       venda: 'a_verificar',
     }, JSON.stringify(resposta));
   }
+});
+
+const SO_ALERTA = { alertas: [{ codigo: 'E0001', descricao: 'Aviso informativo' }] };
+
+test('só alerta, com a chave no XML em disco: autorizada', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'nfse-alerta-'));
+  try {
+    mkdirSync(join(root, 'autorizacao'));
+    writeFileSync(join(root, 'autorizacao', CHAVE + '.xml'), '<NFSe><infDPS><nDPS>1</nDPS></infDPS></NFSe>');
+    // A busca real, apontada para a pasta onde a lib teria gravado o XML.
+    const r = await emitir({
+      emitirNfse: async () => SO_ALERTA,
+      buscarChaveNoXmlPorNdps: (_pasta, ndps) => buscarChaveNoXmlPorNdps(root, ndps),
+    });
+    assert.deepEqual(r, {
+      status: 200,
+      corpo: { resultado: 'autorizada', autorizada: true, chaveAcesso: CHAVE, codigosSefin: ['E0001'] },
+      venda: 'emitida',
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('só alerta, sem XML: incerta e a_verificar, sem liberar Retry', async () => {
+  assert.deepEqual(await emitir({ emitirNfse: async () => SO_ALERTA }), {
+    status: 200,
+    corpo: { resultado: 'incerta', autorizada: false, chaveAcesso: null, codigosSefin: ['E0001'] },
+    venda: 'a_verificar',
+  });
+});
+
+test('código de alerta não serve de prova para um erro solto', async () => {
+  for (const resposta of [
+    { error: 'x', alertas: [{ codigo: 'E0001' }] },
+    { error: 'x', avisos: [{ codigo: 'A123' }] },
+    { error: 'x', alertas: [{ cStat: '204' }] },
+    { error: 'x', cStat: 0 },
+  ]) {
+    const r = await emitir({ emitirNfse: async () => resposta });
+    assert.deepEqual([r.corpo['resultado'], r.venda], ['incerta', 'a_verificar'], JSON.stringify(resposta));
+  }
+});
+
+test('erros com código continuam rejeitada, mesmo com alerta junto', async () => {
+  const r = await emitir({ emitirNfse: async () => ({ erros: [{ codigo: 'E0116' }], ...SO_ALERTA }) });
+  assert.deepEqual([r.corpo['resultado'], r.corpo['codigosSefin'], r.venda], ['rejeitada', ['E0116'], 'erro']);
+});
+
+test('chave sob response.data: autorizada', async () => {
+  const r = await emitir({ emitirNfse: async () => ({ response: { data: { chNFSe: CHAVE } } }) });
+  assert.deepEqual([r.corpo['resultado'], r.corpo['chaveAcesso'], r.venda], ['autorizada', CHAVE, 'emitida']);
 });
 
 test('incerta: o motivo gravado da recusa sem prova não fala em autorização', async () => {

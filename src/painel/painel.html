@@ -428,6 +428,7 @@ function mostrarSecao() {
   secaoNaTela = atual;
   // A tabela volta na página e nos filtros atuais.
   if (atual === 'vendas') { reanunciarVendas(); carregarResumo(); carregarVendas(); }
+  if (atual === 'emissao-manual') reanunciar('resultado');
   // Fora do Fechamento, a resposta que chegar depois não pode mexer na URL nem pedir o mês.
   if (atual === 'fechamento') carregarFechamento();
   else pedidoFechamento++;
@@ -1064,6 +1065,16 @@ window.addEventListener('popstate', mostrarSecao);
 let modoSimulacao = true;
 // Só a configuração lida diz que o servidor emite de verdade.
 let emissaoPermitida = false;
+// Antes da resposta, ou depois de falha, modoSimulacao não diz nada sobre o servidor.
+let configLida = false;
+let falhaDaConfig = false;
+const CONFIG_PENDENTE = 'Configuração ainda não carregada; emissão bloqueada.';
+const CONFIG_FALHOU = 'A configuração falhou ao carregar; emissão bloqueada. Recarregue a página.';
+// O aviso de configuração pendente não pode sobrar depois que ela chega ou falha.
+function trocarAvisoDePendente(texto) {
+  if (document.getElementById('resultado')?.textContent !== CONFIG_PENDENTE) return;
+  mostrarResultado(texto, texto && 'erro');
+}
 const painelToken = document.querySelector('meta[name="painel-token"]')?.content || '';
 fetch('/api/config').then(r => {
   if (!r.ok) throw new Error('config ' + r.status);
@@ -1087,7 +1098,11 @@ fetch('/api/config').then(r => {
     emissaoPermitida = true;
   }
   document.getElementById('emitir-motivo').textContent = document.getElementById('btn-emitir').title;
+  configLida = true;
+  trocarAvisoDePendente('');
 }).catch(() => {
+  falhaDaConfig = true;
+  trocarAvisoDePendente(CONFIG_FALHOU);
   modoSimulacao = true;
   emissaoPermitida = false;
   document.getElementById('btn-emitir').disabled = true;
@@ -1109,14 +1124,16 @@ const esperaDoReanuncio = {};
 function reanunciarVendas() {
   // A leitura do resumo que vem em seguida escreve a falha de novo, se ela continuar.
   escreverSeMudou('resumo-falha', '');
-  for (const id of ['res-importar', 'res-simular']) {
-    const saida = document.getElementById(id);
-    if (!saida.dataset.escondido) continue;
-    delete saida.dataset.escondido;
-    const texto = saida.textContent;
-    saida.textContent = '';
-    esperaDoReanuncio[id] = setTimeout(() => { saida.textContent = texto; }, 100);
-  }
+  for (const id of ['res-importar', 'res-simular']) reanunciar(id);
+}
+
+function reanunciar(id) {
+  const saida = document.getElementById(id);
+  if (!saida.dataset.escondido) return;
+  delete saida.dataset.escondido;
+  const texto = saida.textContent;
+  saida.textContent = '';
+  esperaDoReanuncio[id] = setTimeout(() => { saida.textContent = texto; }, 100);
 }
 
 function mostrarAtencao(texto, rotulo, calado = false) {
@@ -1483,6 +1500,17 @@ function esquecerPendente(iniciadaEm) {
   }
 }
 
+/** Escrito com a seção escondida não é anunciado: fica marcado para quando ela aparecer. */
+function mostrarResultado(texto, classe = '') {
+  const out = document.getElementById('resultado');
+  // Um re-anúncio pendente não pode devolver o texto antigo por cima deste.
+  clearTimeout(esperaDoReanuncio['resultado']);
+  out.className = classe;
+  out.textContent = texto;
+  if (out.closest('section').hidden) out.dataset.escondido = '1';
+  else delete out.dataset.escondido;
+}
+
 function travar() {
   emissaoIncerta = true;
   const btn = document.getElementById('btn-emitir');
@@ -1502,11 +1530,9 @@ function travarPelaPendente(pendente) {
     brl.format(pendente.vServ),
     pendente.tomador,
   ].join(', ') + ')';
-  const out = document.getElementById('resultado');
-  out.className = 'erro';
-  out.textContent = (emAndamento(pendente)
+  mostrarResultado((emAndamento(pendente)
     ? 'Emissão manual' + dados + ' pode estar em andamento.'
-    : 'Última emissão manual' + dados + ' teve resultado desconhecido.') + ' Confira em Vendas antes de emitir de novo.';
+    : 'Última emissão manual' + dados + ' teve resultado desconhecido.') + ' Confira em Vendas antes de emitir de novo.', 'erro');
 }
 
 function liberar(aviso) {
@@ -1520,9 +1546,7 @@ function liberar(aviso) {
   document.getElementById('trava-motivo').textContent = '';
   document.getElementById('ver-a-verificar').hidden = true;
   document.getElementById('liberar-emissao').hidden = true;
-  const out = document.getElementById('resultado');
-  out.className = '';
-  out.textContent = aviso;
+  mostrarResultado(aviso);
   if (!tinhaFoco) return;
   (btn.disabled ? document.querySelector('section[data-secao="emissao-manual"] h1') : btn).focus();
 }
@@ -1530,8 +1554,9 @@ function liberar(aviso) {
 document.getElementById('liberar-emissao').addEventListener('click', () => {
   // Liberar com o pedido no ar permitiria um segundo POST: o servidor não barra.
   if (emAndamento(lerPendente())) {
-    document.getElementById('resultado').textContent =
-      "A emissão ainda pode estar em andamento. Aguarde 90 segundos, confira em Vendas (também em 'Emitindo') e tente liberar de novo.";
+    mostrarResultado(
+      "A emissão ainda pode estar em andamento. Aguarde 90 segundos, confira em Vendas (também em 'Emitindo') e tente liberar de novo.",
+      'erro');
     return;
   }
   esquecerPendente();
@@ -1559,11 +1584,17 @@ const pendenteNaCarga = lerPendente();
 if (pendenteNaCarga) travarPelaPendente(pendenteNaCarga);
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (modoSimulacao) {
-    alert('Emissão real desabilitada em modo simulação.');
+  if (!emissaoPermitida) {
+    // O texto de uma trava ou de um envio não é apagado.
+    if (emissaoIncerta || emissaoEmCurso) return;
+    if (!configLida) {
+      mostrarResultado(falhaDaConfig ? CONFIG_FALHOU : CONFIG_PENDENTE, 'erro');
+    } else if (modoSimulacao) {
+      alert('Emissão real desabilitada em modo simulação.');
+    }
     return;
   }
-  if (!emissaoPermitida || emissaoEmCurso || emissaoIncerta) return;
+  if (emissaoEmCurso || emissaoIncerta) return;
   emissaoEmCurso = true;
   try {
     await emitirDoFormulario();
@@ -1583,10 +1614,9 @@ async function emitirDoFormulario() {
     return;
   }
   const btn = document.getElementById('btn-emitir');
-  const out = document.getElementById('resultado');
   // Sem "disabled", que largaria o foco no body.
   btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Emitindo...';
-  out.className = ''; out.textContent = 'Enviando para a SEFIN Nacional...';
+  mostrarResultado('Enviando para a SEFIN Nacional...');
   // Guardada antes do pedido: recarregar com ele no ar não solta a emissão. Só o nome do Tomador.
   const pendente = { iniciadaEm: new Date().toISOString(), vServ: payload.vServ, tomador: payload.tomador.xNome };
   const guardada = guardarPendente(pendente);
@@ -1615,22 +1645,24 @@ async function emitirDoFormulario() {
     esquecerPendente(pendente.iniciadaEm);
     btn.removeAttribute('aria-disabled');
   }
-  out.className = classe === 'autorizada' ? 'ok' : 'erro';
-  out.textContent = textoDoResultado(classe, j, status);
+  mostrarResultado(textoDoResultado(classe, j, status), classe === 'autorizada' ? 'ok' : 'erro');
   // A emissão pode deixar a venda em erro ou a_verificar: o selo precisa mostrar.
   carregarResumo();
 }
 
 /** A classe do servidor só vale quando o resto da resposta não a contradiz. */
 function classeDaResposta(status, j) {
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return 'incerta';
+  // Pré-envio só no formato exato do servidor: qualquer outra coisa pode ter chegado à SEFIN.
+  if (!('resultado' in j)) {
+    return [400, 403, 409, 422].includes(status) && typeof j.erro === 'string' ? 'pre-envio' : 'incerta';
+  }
   const ok = status >= 200 && status < 300;
-  switch (j?.resultado) {
+  switch (j.resultado) {
     case 'autorizada':
       return ok && typeof j.chaveAcesso === 'string' && /^\d{50}$/.test(j.chaveAcesso) ? 'autorizada' : 'incerta';
     case 'rejeitada':
       return ok && j.autorizada !== true && !j.chaveAcesso ? 'rejeitada' : 'incerta';
-    case undefined:
-      return j && status >= 400 && status < 500 ? 'pre-envio' : 'incerta';
     default:
       return 'incerta';
   }

@@ -45,6 +45,7 @@ import {
   buscarChaveNoXmlPorNdps,
   chaveAcessoValida,
   classificarRespostaEmissao,
+  ehRamoDeAviso,
   MENSAGEM_CHAVE_A_VERIFICAR,
 } from '../chave-acesso.js';
 import { ErroAntesDoEnvio, ehErroAntesDoEnvio } from '../emissao-erros.js';
@@ -262,14 +263,19 @@ function extrairCodigosSefin(valor: unknown): string[] {
   return [...new Set(textoDiagnostico(valor).match(/\b[EA]\d{3,4}\b/gi) ?? [])];
 }
 
-// cStat numérico diferente de 100, em qualquer nível, é a SEFIN respondendo.
-function temCStatDeRejeicao(valor: unknown): boolean {
-  let achou = false;
-  textoDiagnostico(valor).replace(/"cstat"\s*:\s*"?\s*(\d+)/gi, (trecho, cStat: string) => {
-    if (cStat !== '100') achou = true;
-    return trecho;
-  });
-  return achou;
+// A resposta sem os ramos de alerta: nada neles prova recusa. Ilegível vira vazio, que não prova nada.
+function textoSemAvisos(valor: unknown): string {
+  try {
+    return JSON.stringify(valor, (nome, item: unknown) => (ehRamoDeAviso(nome) ? undefined : item)) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+// cStat numérico diferente de 100 e de 0, em qualquer nível, é a SEFIN recusando.
+function temCStatDeRejeicao(texto: string): boolean {
+  return Array.from(texto.matchAll(/"cstat"\s*:\s*"?\s*(\d+)/gi), (achado) => Number(achado[1]))
+    .some((cStat) => cStat !== 100 && cStat !== 0);
 }
 
 // --- Mascara CPF/CNPJ: 3 primeiros + 2 ultimos digitos — ver mascara.ts ---
@@ -795,11 +801,11 @@ app.post('/api/emitir', async (req, res) => {
     const codigosDaRejeicao = decisao.estado === 'rejeitada'
       ? [...new Set([
           ...decisao.codigos,
-          ...Array.from(textoDiagnostico(resultado).matchAll(/"codigo"\s*:\s*"\s*(A\d{3})\s*"/gi), (achado) => achado[1]!.toUpperCase()),
+          ...Array.from(textoSemAvisos(resultado).matchAll(/"codigo"\s*:\s*"\s*(A\d{3})\s*"/gi), (achado) => achado[1]!.toUpperCase()),
         ])]
       : [];
     const recusaProvada = decisao.estado === 'rejeitada'
-      && (codigosDaRejeicao.length > 0 || temCStatDeRejeicao(resultado));
+      && (codigosDaRejeicao.length > 0 || temCStatDeRejeicao(textoSemAvisos(resultado)));
     const codigosSefin = decisao.estado === 'rejeitada'
       ? codigosDaRejeicao
       : extrairCodigosSefin(resultado);

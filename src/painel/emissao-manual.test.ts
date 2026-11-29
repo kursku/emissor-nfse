@@ -36,12 +36,13 @@ const guardado = (a: ReturnType<typeof armazem>) => {
 
 /** `cfg: null` deixa /api/config pendente. `corpo` ausente imita corpo que não é JSON. */
 async function pagina({
-  cfg = REAL as object | null,
+  cfg = REAL as object | 'falha' | null | Promise<object | 'falha'>,
   respostas = [] as Resposta[],
   storage = armazem(),
   aoPedir = () => {},
   aoConfirmar = () => {},
   pendurar = false,
+  escondida = false,
 } = {}) {
   const nos: Record<string, any> = {};
   const vistos = {
@@ -58,6 +59,8 @@ async function pagina({
   };
   const el = (id: string): any => (nos[id] ??= {
     id, textContent: '', className: '', title: '', value: '', style: {}, disabled: false,
+    dataset: {} as Record<string, string>,
+    closest: () => ({ hidden: escondida }),
     hidden: id === 'ver-a-verificar' || id === 'liberar-emissao',
     attrs: {} as Record<string, string>,
     classes: new Set<string>(),
@@ -70,19 +73,22 @@ async function pagina({
   const eventos: Record<string, (e: any) => void> = {};
   const sinal = {};
   let enviar!: (e: object) => Promise<void>;
-  const paginaAtual = new Function(
+  const { paginaAtual, reanunciar } = new Function(
     'document', 'fetch', 'console', 'form', 'alert', 'confirm', 'FormData', 'brl', 'carregarResumo', 'filtroStatus', 'carregarPayload',
     'localStorage', 'window', 'AbortSignal',
     'let paginaAtual = 3;\n' +
       trecho('// --- Config ---', '// --- Contadores') +
+      trecho('function escreverSeMudou', 'function mostrarAtencao') +
       trecho('let emissaoEmCurso', '// --- Init ---').replace("await import('/painel-payload.mjs')", 'await carregarPayload()') +
-      'return () => paginaAtual;',
+      'return { paginaAtual: () => paginaAtual, reanunciar };',
   )(
     documento,
     async (url: string, opcoes?: { signal?: unknown }) => {
       if (url === '/api/config') {
         if (!cfg) return new Promise(() => {});
-        return { ok: true, json: async () => cfg };
+        const lida = await cfg;
+        if (lida === 'falha') return { ok: false, status: 500 };
+        return { ok: true, json: async () => lida };
       }
       assert.equal(url, '/api/emitir');
       vistos.posts++;
@@ -114,7 +120,7 @@ async function pagina({
     storage,
     { addEventListener: (tipo: string, ouvinte: (e: any) => void) => { eventos[tipo] = ouvinte; } },
     { timeout: (ms: number) => { vistos.prazo = ms; return sinal; } },
-  ) as () => number;
+  ) as { paginaAtual: () => number; reanunciar: (id: string) => void };
   await passo();
   /** requestSubmit(), clique e Enter chegam todos como este evento. */
   const submeter = () => enviar({ preventDefault: () => { vistos.prevenidos++; } });
@@ -125,7 +131,7 @@ async function pagina({
     assert.equal(btn.classes.has('travado'), attr, 'aria-disabled e classe divergem');
     return attr;
   };
-  return { el, vistos, submeter, paginaAtual, travado, eventos, documento, storage };
+  return { el, vistos, submeter, paginaAtual, reanunciar, travado, eventos, documento, storage };
 }
 
 const CHAVE = '7'.repeat(50);
@@ -208,6 +214,15 @@ test('incerta, em todas as formas: mesma mensagem, sem "NÃO AUTORIZADA", e um �
     ['4xx que não é JSON', { status: 413 }, ''],
     ['403 que não é JSON', { status: 403 }, ''],
     ['corpo JSON null', { status: 400, corpo: null }, ''],
+    ['408', { status: 408, corpo: { erro: 'Request Timeout' } }, ''],
+    ['404 vazio', { status: 404, corpo: {} }, ''],
+    ['401', { status: 401, corpo: { erro: 'x' } }, ''],
+    ['corpo em lista', { status: 400, corpo: [] }, ''],
+    ['corpo em texto', { status: 409, corpo: 'erro' }, ''],
+    ['400 sem erro', { status: 400, corpo: {} }, ''],
+    ['erro que não é texto', { status: 422, corpo: { erro: { codigo: 1 } } }, ''],
+    ['resultado null', { status: 409, corpo: { resultado: null, erro: 'x' } }, ''],
+    ['resultado vazio', { status: 422, corpo: { resultado: '', erro: 'x' } }, ''],
     ['fetch rejeitado', 'sem-rede', ''],
     ['prazo estourado', 'prazo', ''],
     ['autorizada sem chave', { status: 200, corpo: { resultado: 'autorizada', autorizada: true } }, ''],
@@ -235,6 +250,7 @@ test('incerta, em todas as formas: mesma mensagem, sem "NÃO AUTORIZADA", e um �
     await p.submeter();
     await p.submeter();
     assert.deepEqual([p.vistos.posts, p.vistos.confirmacoes, p.vistos.prevenidos], [1, 1, 3], nome);
+    assert.equal(p.vistos.alertas, 0, nome);
   }
 });
 
@@ -437,15 +453,90 @@ test('os dois controles da trava ficam dentro da região viva do resultado', () 
 });
 
 test('requestSubmit antes da configuração, em simulação ou em homologação não envia nem confirma', async () => {
-  for (const [nome, cfg] of [
-    ['configuração pendente', null],
-    ['simulação', { modoSimulacao: true, ambiente: 1 }],
-    ['homologação', { modoSimulacao: false, ambiente: 2, recusaModoReal: 'Recusado.' }],
-    ['ambiente desconhecido', { modoSimulacao: false }],
-    ['configuração incompleta', { ambiente: 1 }],
+  const falhou = 'A configuração falhou ao carregar; emissão bloqueada. Recarregue a página.';
+  for (const [nome, cfg, alertas, texto] of [
+    ['configuração pendente', null, 0, 'Configuração ainda não carregada; emissão bloqueada.'],
+    ['simulação', { modoSimulacao: true, ambiente: 1 }, 1, ''],
+    ['homologação', { modoSimulacao: false, ambiente: 2, recusaModoReal: 'Recusado.' }, 0, ''],
+    ['ambiente desconhecido', { modoSimulacao: false }, 0, ''],
+    ['configuração incompleta', { ambiente: 1 }, 0, falhou],
+    ['configuração com erro HTTP', 'falha', 0, falhou],
   ] as const) {
     const p = await pagina({ cfg });
     await p.submeter();
     assert.deepEqual([p.vistos.posts, p.vistos.confirmacoes, p.vistos.prevenidos], [0, 0, 1], nome);
+    assert.deepEqual([p.vistos.alertas, p.el('resultado').textContent], [alertas, texto], nome);
   }
+});
+
+test('o aviso de configuração pendente não sobra depois que ela chega ou falha', async () => {
+  for (const [cfg, texto] of [
+    [REAL, ''],
+    ['falha', 'A configuração falhou ao carregar; emissão bloqueada. Recarregue a página.'],
+  ] as const) {
+    let chegar!: (valor: object | 'falha') => void;
+    const p = await pagina({ cfg: new Promise<object | 'falha'>((ok) => { chegar = ok; }) });
+    await p.submeter();
+    assert.equal(p.el('resultado').textContent, 'Configuração ainda não carregada; emissão bloqueada.');
+    chegar(cfg);
+    await passo();
+    assert.equal(p.el('resultado').textContent, texto);
+  }
+});
+
+test('configuração pendente não apaga o aviso de uma emissão travada', async () => {
+  const p = await pagina({ cfg: null, storage: armazem(PENDENTE) });
+  await p.submeter();
+  assert.equal(p.el('resultado').textContent, TEXTO_PENDENTE);
+});
+
+test('resultado que chega com Emissão manual escondida é anunciado quando a seção aparece', async () => {
+  const p = await pagina({ respostas: ['sem-rede'], escondida: true });
+  await p.submeter();
+  assert.equal(p.el('resultado').dataset['escondido'], '1');
+  p.reanunciar('resultado');
+  assert.equal(p.el('resultado').textContent, '');
+  assert.equal(p.el('resultado').dataset['escondido'], undefined);
+  await new Promise((ok) => setTimeout(ok, 150));
+  assert.equal(p.el('resultado').textContent, INCERTA);
+});
+
+test('resultado visto na hora não é anunciado de novo', async () => {
+  const p = await pagina({ respostas: ['sem-rede'] });
+  await p.submeter();
+  p.reanunciar('resultado');
+  assert.equal(p.el('resultado').textContent, INCERTA);
+});
+
+test('texto novo cancela o re-anúncio pendente', async () => {
+  const p = await pagina({ respostas: ['sem-rede'], escondida: true });
+  await p.submeter();
+  p.reanunciar('resultado');
+  p.el('liberar-emissao').clicar();
+  await new Promise((ok) => setTimeout(ok, 150));
+  assert.equal(p.el('resultado').textContent, 'Emissão liberada.');
+});
+
+test('abrir Emissão manual pede o re-anúncio do resultado', () => {
+  const anunciados: string[] = [];
+  const secao = {
+    dataset: { secao: 'emissao-manual' }, hidden: true,
+    getAttribute: () => 'Emissão manual', querySelector: () => ({ focus() {} }),
+  };
+  new Function(
+    'document', 'location', 'reanunciar', 'calarAnuncioDas',
+    'let pedidoFechamento = 0; const soltarArquivos = () => {};\n' +
+      trecho('let secaoNaTela', "document.querySelectorAll('nav a[data-secao]').forEach(a => {\n  a.addEventListener") +
+      'mostrarSecao();',
+  )(
+    {
+      title: '',
+      querySelectorAll: (seletor: string) =>
+        seletor.startsWith('nav') ? [{ dataset: secao.dataset, setAttribute() {}, removeAttribute() {} }] : [secao],
+    },
+    { search: '?secao=emissao-manual' },
+    (id: string) => anunciados.push(id),
+    () => {},
+  );
+  assert.deepEqual(anunciados, ['resultado']);
 });
