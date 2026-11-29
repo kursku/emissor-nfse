@@ -1095,6 +1095,7 @@ function no(texto = "", classe = ""): any {
     disabled: false,
     focado: false,
     focus() { this.focado = true; },
+    contains(outro: any) { return outro === this || this.filhos.includes(outro); },
     append(...novos: any[]) { this.filhos.push(...novos); },
     replaceChildren(...novos: any[]) { this.filhos = novos; },
     todos(): any[] { return this.filhos.flatMap((f: any) => (typeof f === "string" ? [] : [f, ...f.todos()])); },
@@ -1110,8 +1111,7 @@ function trecho(de: string, ate: string): string {
 }
 
 /** carregarFechamento e os itens de órfã da página, com DOM e respostas falsos. */
-async function fechamentoNaTela(resumo: object, mes: object) {
-  const elementos: Record<string, any> = {};
+async function fechamentoNaTela(resumo: object, mes: object, elementos: Record<string, any> = {}, foco: any = null) {
   const el = (id: string) => (elementos[id] ??= no());
   const baixados: Array<[any, string]> = [];
   const avisos: string[] = [];
@@ -1127,7 +1127,7 @@ async function fechamentoNaTela(resumo: object, mes: object) {
       trecho("const contarNotas", "// --- Conferência do DAS") +
       "return carregarFechamento;",
   )(
-    { getElementById: el, createElement: () => no() },
+    { getElementById: el, createElement: () => no(), activeElement: foco },
     async (url: string) => (url.endsWith("competencias") ? resumo : mes),
     (texto: string) => { avisos.push(texto); },
     (_tag: string, texto: string, classe?: string) => no(texto, classe),
@@ -1622,4 +1622,42 @@ test("PDF corrompido com outra caixa no nome também é avisado uma vez só", as
 
     assert.equal(avisos.filter((aviso) => aviso.includes(CHAVE_E)).length, 1);
   });
+});
+
+test("troca de mês: foco que sumiria ou ficaria desabilitado vai para o seletor, ou para o título", async () => {
+  // Foco numa linha do livro-razão, que é recriada.
+  const linha = no();
+  const naLinha = await fechamentoNaTela(resumoDe(), MES_VAZIO, { "fech-conteudo": Object.assign(no(), { filhos: [linha] }) }, linha);
+  assert.equal(naLinha.el("fech-competencia").focado, true);
+
+  // Botão anterior no mês mais antigo (vizinhas falso não devolve vizinho).
+  for (const id of ["fech-anterior", "fech-proxima"]) {
+    const botao = no();
+    const noExtremo = await fechamentoNaTela(resumoDe(), MES_VAZIO, { [id]: botao }, botao);
+    assert.equal(noExtremo.el("fech-competencia").focado, true, id);
+  }
+
+  // Sem mês nenhum o seletor some: o foco vai para o título.
+  const seletor = no();
+  const semMes = await fechamentoNaTela(
+    { competencias: [], foraDoTotal: 0 }, MES_VAZIO, { "fech-mes": Object.assign(no(), { filhos: [seletor] }) }, seletor,
+  );
+  assert.equal(semMes.el("fech-titulo").focado, true);
+
+  // Foco fora do Fechamento fica onde está.
+  const fora = await fechamentoNaTela(resumoDe(), MES_VAZIO, {}, no());
+  assert.equal(fora.el("fech-competencia").focado, false);
+});
+
+test("os botões repetidos de XML e PDF têm nome que distingue a Nota", async () => {
+  const semNumero = { ...ORFA_NA_TELA, nNFSe: null, chave: CHAVE_OUTRA };
+  const tela = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas: [ORFA_NA_TELA, semNumero] });
+  const nomes = tela.el("fech-orfas-lista").filhos.flatMap((item: any) =>
+    item.todos().map((n: any) => n.ariaLabel).filter(Boolean));
+  assert.deepEqual(nomes, [
+    "Baixar XML da Nota 200, chave final " + CHAVE_ORFA.slice(-6),
+    "Baixar PDF da Nota 200, chave final " + CHAVE_ORFA.slice(-6),
+    "Baixar XML da Nota sem número, chave final " + CHAVE_OUTRA.slice(-6),
+    "Baixar PDF da Nota sem número, chave final " + CHAVE_OUTRA.slice(-6),
+  ]);
 });

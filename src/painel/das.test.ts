@@ -423,13 +423,13 @@ test('órfã de produção suspende o veredito, mesmo com a guia batendo', () =>
   assert.equal(resultado.dataset.veredito, '');
   assert.equal(
     resultado.textContent.replace(/\u00a0/g, ' '),
-    'DAS esperado (estimativa): R$ 600,00. Diferença (guia − esperado): R$ 0,00. 1 Nota(s) fora do banco nesta competência; sem veredito.',
+    'DAS esperado (estimativa): R$ 600,00. Diferença (guia − esperado): R$ 0,00. 1 Nota(s) de produção fora do banco nesta competência; sem veredito.',
   );
 
   c.mostrarDas(10000, true, false, 1, [ORFA, ORFA]);
   assert.match(
     resultado.textContent,
-    /Total incompleto: 1 Nota\(s\) sem valor fora da soma; 2 Nota\(s\) fora do banco nesta competência; sem veredito\.$/,
+    /Total incompleto: 1 Nota\(s\) sem valor fora da soma; 2 Nota\(s\) de produção fora do banco nesta competência; sem veredito\.$/,
   );
 });
 
@@ -500,4 +500,47 @@ test('XML não lido ganha uma linha, falada, e mantém o veredito', (t) => {
 
   c.mostrarDas(10000, true, false, 0);
   assert.equal(c.el('das-nao-lidos').hidden, true);
+});
+
+test('"sem veredito" fica marcado com ou sem a guia; o resultado completo não', () => {
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  mostrarDas(1000, true, false, 2);
+  el('das-aliquota').value = '5,47';
+  atualizarDas();
+  assert.equal(el('das-resultado').dataset.incompleto, '1');
+  el('das-guia').value = '54,70';
+  atualizarDas();
+  assert.equal(el('das-resultado').dataset.incompleto, '1');
+  mostrarDas(1000, true, false, 0);
+  assert.equal(el('das-resultado').dataset.incompleto, '');
+});
+
+test('a ressalva de total estimado é falada junto com o veredito', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  el('das-estimada').textContent = 'O total desta competência é estimado.';
+  mostrarDas(1000, true, true, 0);
+  el('das-aliquota').value = '5,47';
+  el('das-guia').value = '54,70';
+  atualizarDas();
+  t.mock.timers.tick(500);
+  assert.match(el('das-anuncio').textContent, /confere\. O total desta competência é estimado\./);
+});
+
+test('o motivo do campo inválido é falado uma vez, no mesmo anúncio do resultado', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  mostrarDas(1000, true, false, 0);
+  el('das-aliquota').value = '600';
+  el('das-guia').value = 'abc';
+  atualizarDas();
+  t.mock.timers.tick(500);
+  const falado = el('das-anuncio').textContent;
+  const aliquota = el('das-aliquota-motivo').textContent;
+  const guia = el('das-guia-motivo').textContent;
+  assert.ok(aliquota && guia);
+  assert.equal(falado, `Sem resultado: corrija o campo marcado. Alíquota: ${aliquota} Valor da guia: ${guia}`);
+  // Uma região só: o motivo visível não é outra região viva.
+  const html = readFileSync(new URL('./painel.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="das-(aliquota|guia)-motivo"[^>]*(role|aria-live)/);
 });
