@@ -515,6 +515,16 @@ test('"sem veredito" fica marcado com ou sem a guia; o resultado completo não',
   assert.equal(el('das-resultado').dataset.incompleto, '');
 });
 
+test('"sem veredito" também com alíquota zero e com total zero', () => {
+  const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
+  mostrarDas(1000, true, false, 1);
+  el('das-aliquota').value = '0';
+  atualizarDas();
+  assert.equal(el('das-resultado').dataset.incompleto, '1');
+  mostrarDas(0, true, false, 1);
+  assert.equal(el('das-resultado').dataset.incompleto, '1');
+});
+
 test('a ressalva de total estimado é falada junto com o veredito', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { mostrarDas, atualizarDas, el } = cartao({ getItem: () => null, setItem() {}, removeItem() {} });
@@ -536,10 +546,7 @@ test('o motivo do campo inválido é falado uma vez, no mesmo anúncio do result
   atualizarDas();
   t.mock.timers.tick(500);
   const falado = el('das-anuncio').textContent;
-  const aliquota = el('das-aliquota-motivo').textContent;
-  const guia = el('das-guia-motivo').textContent;
-  assert.ok(aliquota && guia);
-  assert.equal(falado, `Sem resultado: corrija o campo marcado. Alíquota: ${aliquota} Valor da guia: ${guia}`);
+  assert.equal(falado, 'Sem resultado: corrija o campo marcado. Alíquota: A alíquota não pode passar de 100%. Valor da guia: Digite um número, como 1.234,56.');
   // Uma região só: o motivo visível não é outra região viva.
   const html = readFileSync(new URL('./painel.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /id="das-(aliquota|guia)-motivo"[^>]*(role|aria-live)/);

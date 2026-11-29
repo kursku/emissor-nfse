@@ -1655,9 +1655,29 @@ test("os botões repetidos de XML e PDF têm nome que distingue a Nota", async (
   const nomes = tela.el("fech-orfas-lista").filhos.flatMap((item: any) =>
     item.todos().map((n: any) => n.ariaLabel).filter(Boolean));
   assert.deepEqual(nomes, [
-    "Baixar XML da Nota 200, chave final " + CHAVE_ORFA.slice(-6),
-    "Baixar PDF da Nota 200, chave final " + CHAVE_ORFA.slice(-6),
-    "Baixar XML da Nota sem número, chave final " + CHAVE_OUTRA.slice(-6),
-    "Baixar PDF da Nota sem número, chave final " + CHAVE_OUTRA.slice(-6),
+    "Baixar XML da Nota 200, chave final 666666",
+    "Baixar PDF da Nota 200, chave final 666666",
+    "Baixar XML da Nota sem número, chave final 777777",
+    "Baixar PDF da Nota sem número, chave final 777777",
+  ]);
+});
+
+test("no livro-razão, copiar chave, XML e PDF dizem de qual Nota são", () => {
+  const criar = (): any => Object.assign(no(), {
+    setAttribute() {}, addEventListener() {}, prepend(...novos: any[]) { this.filhos.unshift(...novos); },
+  });
+  const linhaDaNota = new Function(
+    "document", "brl",
+    trecho("function rotuloDaCompetencia", "const contarNotas") + "return linhaDaNota;",
+  )({ createElement: criar }, { format: (valor: number) => `R$ ${valor}` });
+
+  const [, detalhe] = linhaDaNota({
+    chave: CHAVE_A, ndps: 11, nNFSe: "101", competencia: "2026-09", emitidaEm: "2026-09-30", temXml: true, temPdf: false,
+  }, 0);
+
+  assert.deepEqual(detalhe.todos().map((n: any) => n.ariaLabel).filter(Boolean), [
+    "Copiar chave da Nota 101, chave final 111111",
+    "Baixar XML da Nota 101, chave final 111111",
+    "Baixar PDF da Nota 101, chave final 111111",
   ]);
 });

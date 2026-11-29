@@ -173,7 +173,7 @@
 <nav aria-label="Seções">
   <div class="marca">Painel NFS-e</div>
   <a href="?secao=fechamento" data-secao="fechamento">Fechamento</a>
-  <div role="status"><a href="?secao=vendas" data-secao="vendas">Vendas<span class="atencao" id="atencao" aria-hidden="true" hidden></span><span class="so-leitor" id="atencao-texto"></span></a></div>
+  <div role="status" id="atencao-regiao"><a href="?secao=vendas" data-secao="vendas">Vendas<span class="atencao" id="atencao" aria-hidden="true" hidden></span><span class="so-leitor" id="atencao-texto"></span></a></div>
   <a href="?secao=emissao-manual" data-secao="emissao-manual">Emissão manual</a>
 </nav>
 
@@ -416,7 +416,7 @@ function mostrarSecao() {
   });
   secaoNaTela = atual;
   // A tabela volta na página e nos filtros atuais.
-  if (atual === 'vendas') { carregarResumo(); carregarVendas(); }
+  if (atual === 'vendas') { reanunciarVendas(); carregarResumo(); carregarVendas(); }
   // Fora do Fechamento, a resposta que chegar depois não pode mexer na URL nem pedir o mês.
   if (atual === 'fechamento') carregarFechamento();
   else pedidoFechamento++;
@@ -943,10 +943,10 @@ function motivoDoCampo(campo, { motivo }) {
   document.getElementById(campo.id + '-motivo').textContent = motivo;
 }
 
-function resultadoDas(texto, veredito = '') {
+function resultadoDas(texto, veredito = '', semVeredito = false) {
   const resultado = document.getElementById('das-resultado');
   resultado.dataset.veredito = veredito;
-  resultado.dataset.incompleto = texto.includes('sem veredito.') ? '1' : '';
+  resultado.dataset.incompleto = semVeredito ? '1' : '';
   resultado.textContent = texto;
   // O leitor de tela só ouve depois da pausa na digitação; texto igual não é reescrito.
   clearTimeout(esperaDoAnuncio);
@@ -984,21 +984,21 @@ function atualizarDas() {
     dasMes.semBusca ? 'Notas fora do banco não foram procuradas' : '',
   ].filter(Boolean);
   const incompleto = faltas.length ? faltas.join('; ') + '; sem veredito.' : '';
-  if (!(dasMes.total > 0)) return resultadoDas(incompleto || 'Sem resultado: o total da competência é zero.');
+  if (!(dasMes.total > 0)) return resultadoDas(incompleto || 'Sem resultado: o total da competência é zero.', '', !!incompleto);
   if (aliquota.motivo || guia.motivo) return resultadoDas('Sem resultado: corrija o campo marcado.');
   if (aliquota.valor === 0) {
-    return resultadoDas(['Alíquota zero: sem DAS esperado.', incompleto].filter(Boolean).join(' '));
+    return resultadoDas(['Alíquota zero: sem DAS esperado.', incompleto].filter(Boolean).join(' '), '', !!incompleto);
   }
   const { esperado, diferenca, confere } = das.conferirDas(dasMes.total, aliquota.valor, guia.valor);
   if (esperado === null) return resultadoDas('Informe a alíquota para ver o DAS esperado.');
   const previsto = 'DAS esperado (estimativa): ' + brl.format(esperado) + '.';
   if (confere === null) {
-    return resultadoDas([previsto, incompleto, 'Informe o valor da guia.'].filter(Boolean).join(' '));
+    return resultadoDas([previsto, incompleto, 'Informe o valor da guia.'].filter(Boolean).join(' '), '', !!incompleto);
   }
   if (incompleto) {
     const sinal = diferenca > 0 ? '+' : diferenca < 0 ? '−' : '';
     return resultadoDas(previsto + ' Diferença (guia − esperado): ' + sinal + brl.format(Math.abs(diferenca)) +
-      '. ' + incompleto);
+      '. ' + incompleto, '', true);
   }
   if (confere) return resultadoDas(previsto + ' Resultado: confere.', 'confere');
   resultadoDas(previsto + ' Resultado: diverge em ' + brl.format(Math.abs(diferenca)) +
@@ -1068,7 +1068,23 @@ function escreverSeMudou(id, texto) {
   if (alvo.textContent !== texto) alvo.textContent = texto;
 }
 
-function mostrarAtencao(texto, rotulo) {
+// Escrita com a seção escondida não é anunciada: refaz quando ela aparece.
+function reanunciarVendas() {
+  // A leitura do resumo que vem em seguida escreve a falha de novo, se ela continuar.
+  escreverSeMudou('resumo-falha', '');
+  for (const id of ['res-importar', 'res-simular']) {
+    const saida = document.getElementById(id);
+    if (!saida.dataset.escondido) continue;
+    delete saida.dataset.escondido;
+    const texto = saida.textContent;
+    saida.textContent = '';
+    setTimeout(() => { saida.textContent = texto; }, 100);
+  }
+}
+
+function mostrarAtencao(texto, rotulo, calado = false) {
+  // Antes do texto: com a falha já dita em Vendas, o selo muda sem falar.
+  document.getElementById('atencao-regiao').setAttribute('aria-live', calado ? 'off' : 'polite');
   const selo = document.getElementById('atencao');
   selo.textContent = texto;
   selo.title = texto ? rotulo : '';
@@ -1098,7 +1114,8 @@ function carregarResumo() {
     // Selo escondido significa fila limpa: falha de leitura não pode parecer isso.
     console.error(erro);
     if (pedido !== pedidoResumo) return;
-    mostrarAtencao('?', 'Não foi possível ler o resumo das vendas');
+    const vendasAVista = !document.querySelector('section[data-secao="vendas"]').hidden;
+    mostrarAtencao('?', 'Não foi possível ler o resumo das vendas', vendasAVista);
     document.querySelectorAll('#contadores .num').forEach(el => { el.textContent = '--'; });
     escreverSeMudou('resumo-falha', 'Contadores indisponíveis: não foi possível ler o resumo. Os botões continuam filtrando a lista.');
   });
@@ -1131,11 +1148,19 @@ function avisoVendas(texto, classe = '') {
   escreverSeMudou('vendas-aviso', texto);
 }
 
-function pararPaginacao(id, parado) {
-  const seta = document.getElementById(id);
-  if (parado && document.activeElement === seta) document.getElementById('tabela-titulo').focus();
-  seta.disabled = parado;
+// O foco não fica numa seta que desabilita: vai à irmã e, sem nenhuma, ao título.
+function ajustarPaginacao(semAnterior, semProxima) {
+  const anterior = document.getElementById('pg-prev');
+  const proxima = document.getElementById('pg-next');
+  const focado = document.activeElement;
+  anterior.disabled = semAnterior;
+  proxima.disabled = semProxima;
+  const irma = focado === anterior && semAnterior ? proxima : focado === proxima && semProxima ? anterior : null;
+  if (irma) (irma.disabled ? document.getElementById('tabela-titulo') : irma).focus();
 }
+
+// A leitura mais nova: quem esperava uma superada espera por ela.
+let leituraVendas;
 
 function carregarVendas(pg) {
   paginaAtual = pg || paginaAtual;
@@ -1146,18 +1171,19 @@ function carregarVendas(pg) {
   if (status) url += '&status=' + encodeURIComponent(status);
   if (q) url += '&q=' + encodeURIComponent(q);
 
+  // Só ações chegam aqui (o intervalo lê apenas o resumo): resultado repetido precisa ser dito de novo.
+  if (document.getElementById('vendas-aviso').textContent) avisoVendas('Carregando...');
+  escreverSeMudou('pg-info', '');
   const pedido = ++pedidoVendas;
-  buscarJson(url, { signal: AbortSignal.timeout(LIMITE_LEITURA_MS) }).then(d => {
-    if (pedido !== pedidoVendas) return;
+  return leituraVendas = buscarJson(url, { signal: AbortSignal.timeout(LIMITE_LEITURA_MS) }).then(d => {
+    if (pedido !== pedidoVendas) return leituraVendas;
     // Retry (ou a CLI) pode esvaziar a última página: volta para a última que existe.
     if (!d.vendas.length && d.page > 1 && d.pages < d.page) {
-      carregarVendas(Math.max(1, d.pages));
-      return;
+      return carregarVendas(Math.max(1, d.pages));
     }
     totalPaginas = d.pages || 1;
     escreverSeMudou('pg-info', 'Página ' + d.page + ' de ' + totalPaginas + ' (' + d.total + ' registros)');
-    pararPaginacao('pg-prev', d.page <= 1);
-    pararPaginacao('pg-next', d.page >= totalPaginas);
+    ajustarPaginacao(d.page <= 1, d.page >= totalPaginas);
 
     const tbody = document.getElementById('tabela-body');
     const vazia = !d.vendas || d.vendas.length === 0;
@@ -1196,13 +1222,12 @@ function carregarVendas(pg) {
     });
   }).catch(erro => {
     console.error(erro);
-    if (pedido !== pedidoVendas) return;
+    if (pedido !== pedidoVendas) return leituraVendas;
     // As linhas do filtro anterior não podem ficar sob o contador recém-marcado.
     document.getElementById('tabela-body').replaceChildren();
     avisoVendas('Não foi possível ler as vendas. Clique em Atualizar e confira o terminal do painel.', 'falha');
     escreverSeMudou('pg-info', '');
-    pararPaginacao('pg-prev', true);
-    pararPaginacao('pg-next', true);
+    ajustarPaginacao(true, true);
   });
 }
 
@@ -1221,6 +1246,7 @@ async function doImportar() {
   if (!path) { alert('Informe o caminho do xlsx'); return; }
   const btn = document.getElementById('btn-importar');
   const out = document.getElementById('res-importar');
+  const tinhaFoco = document.activeElement === btn;
   btn.disabled = true; btn.textContent = 'Importando...';
   out.textContent = ''; out.className = 'acao-resultado';
 
@@ -1243,7 +1269,8 @@ async function doImportar() {
     out.textContent = 'Erro: ' + err.message;
   } finally {
     btn.disabled = false; btn.textContent = 'Importar';
-    if (document.activeElement === document.body) btn.focus({ preventScroll: true });
+    if (tinhaFoco && document.activeElement === document.body) btn.focus({ preventScroll: true });
+    if (out.closest('section').hidden) out.dataset.escondido = '1';
     carregarResumo(); carregarVendas(1);
   }
 }
@@ -1254,6 +1281,7 @@ async function doSimular() {
   const limite = limiteEl.value ? parseInt(limiteEl.value, 10) : undefined;
   const btn = document.getElementById('btn-simular');
   const out = document.getElementById('res-simular');
+  const tinhaFoco = document.activeElement === btn;
   btn.disabled = true; btn.textContent = 'Simulando...';
   out.textContent = ''; out.className = 'acao-resultado';
 
@@ -1276,15 +1304,18 @@ async function doSimular() {
     out.textContent = 'Erro: ' + err.message;
   } finally {
     btn.disabled = false; btn.textContent = 'Simular prontas';
-    if (document.activeElement === document.body) btn.focus({ preventScroll: true });
+    if (tinhaFoco && document.activeElement === document.body) btn.focus({ preventScroll: true });
+    if (out.closest('section').hidden) out.dataset.escondido = '1';
     carregarResumo(); carregarVendas(paginaAtual);
   }
 }
 
 // --- Retry ---
 async function doRetry(btn, idVenda) {
-  // O botão desabilita e a linha é refeita: o foco sai dele antes.
-  if (document.activeElement === btn) document.getElementById('tabela-titulo').focus({ preventScroll: true });
+  const tinhaFoco = document.activeElement === btn;
+  const antes = [...document.querySelectorAll('.btn-retry')].map(b => b.dataset.idVenda);
+  const posicao = antes.indexOf(idVenda);
+  let recusado = false;
   btn.disabled = true; btn.textContent = '...';
   try {
     const r = await fetch('/api/retry', {
@@ -1294,15 +1325,27 @@ async function doRetry(btn, idVenda) {
     });
     const j = await r.json();
     if (!j.ok) {
+      recusado = true;
       alert(j.erro || 'Erro no retry');
       btn.disabled = false; btn.textContent = 'Retry';
     }
   } catch (err) {
+    recusado = true;
     alert('Erro: ' + err.message);
     btn.disabled = false; btn.textContent = 'Retry';
   }
   // Também na recusa: o status pode ter mudado por fora.
-  carregarVendas(paginaAtual); carregarResumo();
+  const releitura = carregarVendas(paginaAtual);
+  carregarResumo();
+  await releitura;
+  // A linha foi refeita. Quem já está em outro lugar não tem o foco puxado.
+  if (!tinhaFoco || (document.activeElement !== document.body && document.activeElement !== btn)) return;
+  const agora = [...document.querySelectorAll('.btn-retry')];
+  // Recusado fica na própria linha; senão, a seguinte e depois a anterior.
+  const ordem = [...(recusado ? [idVenda] : []), ...antes.slice(posicao + 1), ...antes.slice(0, posicao).reverse()];
+  const alvo = ordem.map(id => agora.find(b => b.dataset.idVenda === id)).find(Boolean)
+    || agora[0] || document.getElementById('tabela-titulo');
+  alvo.focus();
 }
 
 // --- Formulario de emissao manual ---
