@@ -43,8 +43,11 @@ export interface ObterDanfseDeps {
   logger?: Pick<Console, 'log' | 'warn'>;
 }
 
+/** Onde o %%EOF precisa estar: quem confere só as pontas do arquivo lê pelo menos isto do fim. */
+export const PDF_JANELA_DO_FIM = 1024;
+
 export function exigirPdf(buf: Buffer): Buffer {
-  const fim = buf.subarray(Math.max(0, buf.length - 1024));
+  const fim = buf.subarray(Math.max(0, buf.length - PDF_JANELA_DO_FIM));
   if (!buf.subarray(0, PDF_HEADER.length).equals(PDF_HEADER) || !fim.includes('%%EOF')) {
     throw new Error('resposta não é PDF');
   }

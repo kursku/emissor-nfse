@@ -3,7 +3,7 @@
  * temporário e XMLs sintéticos. Todos os dados são falsos.
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 
 import { initDb, registrarNota, upsertVenda } from "../store.js";
 import { createPainelApp, lerPastaDasNotas } from "./server.js";
+import { lerPontas, listarCompetencias, notasDaCompetencia } from "../notas-locais.js";
 
 const MODELO = readFileSync(new URL("../fixtures/danfse-sintetica.xml", import.meta.url), "utf8");
 
@@ -36,9 +37,10 @@ interface Xml {
   vServ: string;
   /** 1=produção (padrão aqui), 2=homologação */
   tpAmb?: "1" | "2";
+  nDPS?: string;
 }
 
-function xmlAutorizado({ chave, nNFSe, dCompet, xNome, doc, vServ, tpAmb = "1" }: Xml): string {
+function xmlAutorizado({ chave, nNFSe, dCompet, xNome, doc, vServ, tpAmb = "1", nDPS = "42" }: Xml): string {
   return MODELO
     // O modelo é de homologação.
     .replace("<tpAmb>2</tpAmb>", `<tpAmb>${tpAmb}</tpAmb>`)
@@ -46,6 +48,7 @@ function xmlAutorizado({ chave, nNFSe, dCompet, xNome, doc, vServ, tpAmb = "1" }
     .replace("<nNFSe>42</nNFSe>", `<nNFSe>${nNFSe}</nNFSe>`)
     .replace("<dCompet>2026-10-26</dCompet>", `<dCompet>${dCompet}</dCompet>`)
     .replace(/<toma>[\s\S]*<\/toma>/, `<toma>${doc}<xNome>${xNome}</xNome></toma>`)
+    .replace("<nDPS>42</nDPS>", `<nDPS>${nDPS}</nDPS>`)
     .replace("<vServ>123.45</vServ>", `<vServ>${vServ}</vServ>`);
 }
 
@@ -104,13 +107,17 @@ interface Ambiente {
 async function comNotas(
   usar: (ambiente: Ambiente) => Promise<void>,
   preparar: (dbPath: string, outputDir: string) => Promise<void> = semear,
+  /** null: o prazo de produção */
+  idadeMinimaOrfaMs: number | null = 0,
 ): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "nfse-notas-"));
   const dbPath = join(root, "emissor.db");
   const outputDir = join(root, "saida");
   await mkdir(outputDir);
   await preparar(dbPath, outputDir);
-  const server = createServer(createPainelApp({ panelPort: 0, dbPath, outputDir }));
+  const server = createServer(createPainelApp({
+    panelPort: 0, dbPath, outputDir, idadeMinimaOrfaMs: idadeMinimaOrfaMs ?? undefined,
+  }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const { port } = server.address() as AddressInfo;
@@ -132,11 +139,15 @@ test("competências vêm da mais recente para a mais antiga, com total, quantida
     const { status, body } = await json(`${base}/api/notas/competencias`);
 
     assert.equal(status, 200);
-    assert.deepEqual(body, [
-      { competencia: "2026-10", total: 300.05, quantidade: 1, estimada: true },
-      { competencia: "2026-09", total: 3050.3, quantidade: 3, estimada: true },
-      { competencia: "2026-08", total: 10, quantidade: 1, estimada: false },
-    ]);
+    assert.deepEqual(body, {
+      competencias: [
+        { competencia: "2026-10", total: 300.05, quantidade: 1, estimada: true, orfas: 0 },
+        { competencia: "2026-09", total: 3050.3, quantidade: 3, estimada: true, orfas: 0 },
+        { competencia: "2026-08", total: 10, quantidade: 1, estimada: false, orfas: 0 },
+      ],
+      foraDoTotal: 0,
+      xmlsNaoLidos: 0,
+    });
   });
 });
 
@@ -151,6 +162,8 @@ test("Notas da competência: XML vence a Venda, entidades decodificadas e docume
       competencia: "2026-09",
       total: 3050.3,
       quantidade: 3,
+      orfas: [],
+      foraDoTotal: 0, xmlsNaoLidos: 0,
       notas: [
         {
           nNFSe: null,
@@ -341,7 +354,7 @@ test("a ordem das competências segue o mês do XML, não a ordem de emissão", 
 
     const { body } = await json(`${base}/api/notas/competencias`);
 
-    assert.deepEqual(body.map((c: any) => c.competencia), ["2026-09", "2026-08", "2026-01"]);
+    assert.deepEqual(body.competencias.map((c: any) => c.competencia), ["2026-09", "2026-08", "2026-01"]);
   });
 });
 
@@ -374,9 +387,9 @@ test("NFSE_OUTPUT_DIR em branco cai na pasta padrão, como no config", () => {
 test("Nota de homologação aparece marcada e fica fora do total nas duas rotas", async () => {
   await comNotas(
     async ({ base }) => {
-      assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, [
-        { competencia: "2026-07", total: 0, quantidade: 0, estimada: false },
-        { competencia: "2026-06", total: 100.5, quantidade: 1, estimada: false },
+      assert.deepEqual((await json(`${base}/api/notas/competencias`)).body.competencias, [
+        { competencia: "2026-07", total: 0, quantidade: 0, estimada: false, orfas: 0 },
+        { competencia: "2026-06", total: 100.5, quantidade: 1, estimada: false, orfas: 0 },
       ]);
 
       const junho = (await json(`${base}/api/notas?competencia=2026-06`)).body;
@@ -510,6 +523,10 @@ test("a opção do seletor mostra mês, total e quantidade da competência", () 
     "mai/2026 · R$\u00a00,50 · 1 nota (estimada)",
   );
   assert.equal(rotulo("2020-01", undefined), "jan/2020");
+  assert.equal(
+    rotulo("2026-04", { total: 0, quantidade: 0, estimada: false, orfas: 2 }),
+    "abr/2026 · R$\u00a00,00 · 0 notas · 2 fora do banco",
+  );
 });
 
 async function comAvisos(usar: () => Promise<void>): Promise<string[]> {
@@ -528,9 +545,12 @@ test("data que não é ISO real nunca vira competência nem é adivinhada", asyn
   await comNotas(
     async ({ base }) => {
       const avisos = await comAvisos(async () => {
-        assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, [
-          { competencia: "2026-07", total: 60, quantidade: 3, estimada: true },
-        ]);
+        assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, {
+          competencias: [{ competencia: "2026-07", total: 60, quantidade: 3, estimada: true, orfas: 0 }],
+          // nDPS 1, 3, 6 e 7 não têm data aceita.
+          foraDoTotal: 4,
+          xmlsNaoLidos: 0,
+        });
       });
 
       // Sem nenhuma data legível: fora da tela, com aviso.
@@ -585,8 +605,8 @@ test("dCompet com dia que não existe no calendário cai para a Venda, como esti
   await comNotas(
     async ({ base }) => {
       const avisos = await comAvisos(async () => {
-        assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, [
-          { competencia: "2026-07", total: 30, quantidade: 2, estimada: true },
+        assert.deepEqual((await json(`${base}/api/notas/competencias`)).body.competencias, [
+          { competencia: "2026-07", total: 30, quantidade: 2, estimada: true, orfas: 0 },
         ]);
       });
       const { body } = await json(`${base}/api/notas?competencia=2026-07`);
@@ -729,6 +749,8 @@ test("competência fora do formato AAAA-MM responde 400", async () => {
       notas: [],
       total: 0,
       quantidade: 0,
+      orfas: [],
+      foraDoTotal: 0, xmlsNaoLidos: 0,
     });
   });
 });
@@ -736,7 +758,9 @@ test("competência fora do formato AAAA-MM responde 400", async () => {
 test("sem nenhuma Nota a lista de competências é vazia", async () => {
   await comNotas(
     async ({ base }) => {
-      assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, []);
+      assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, {
+        competencias: [], foraDoTotal: 0, xmlsNaoLidos: 0, orfasIndisponiveis: "pasta autorizacao/ não existe",
+      });
     },
     async () => {},
   );
@@ -786,5 +810,816 @@ test("sem outputDir injetado a pasta vem do NFSE_OUTPUT_DIR do .env, como no con
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (anterior !== undefined) process.env["NFSE_OUTPUT_DIR"] = anterior;
     }
+  });
+});
+
+// --- Notas órfãs: XML autorizado sem registro no banco ---
+
+const CHAVE_ORFA = "6".repeat(50);
+const CHAVE_OUTRA = "7".repeat(50);
+
+const orfaDe = (chave: string, dCompet: string, extras: Partial<Xml> = {}): Xml => ({
+  chave,
+  nNFSe: "200",
+  dCompet,
+  xNome: "Tomador &amp; &#211;rf&#227;o",
+  doc: "<CPF>11144477735</CPF>",
+  vServ: "500.00",
+  ...extras,
+});
+
+test("XML autorizado sem Nota no banco aparece como órfã e não é somado", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2026-08-20"));
+
+    const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+
+    assert.deepEqual(body.orfas, [{
+      chave: CHAVE_ORFA,
+      ndps: 42,
+      nNFSe: "200",
+      tomador: "Tomador & Órfão",
+      valor: 500,
+      homologacao: false,
+      temXml: true,
+      temPdf: false,
+    }]);
+    assert.equal(body.total, 10);
+    assert.equal(body.quantidade, 1);
+    assert.deepEqual(body.notas.map((n: any) => n.chave), [CHAVE_E]);
+    const { competencias } = (await json(`${base}/api/notas/competencias`)).body;
+    assert.deepEqual(
+      competencias.map((c: any) => [c.competencia, c.total, c.quantidade, c.orfas]),
+      [["2026-10", 300.05, 1, 0], ["2026-09", 3050.3, 3, 0], ["2026-08", 10, 1, 1]],
+    );
+  });
+});
+
+test("competência só com órfãs entra na lista com total e quantidade zero", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2025-03-10", { nDPS: "20" }));
+    await gravarXml(outputDir, orfaDe(CHAVE_OUTRA, "2025-03-11", { nDPS: "3" }));
+
+    const { competencias } = (await json(`${base}/api/notas/competencias`)).body;
+    assert.deepEqual(competencias.at(-1), { competencia: "2025-03", total: 0, quantidade: 0, estimada: false, orfas: 2 });
+
+    const { body } = await json(`${base}/api/notas?competencia=2025-03`);
+    assert.deepEqual(body.notas, []);
+    assert.equal(body.total, 0);
+    assert.equal(body.quantidade, 0);
+    assert.deepEqual(body.orfas.map((o: any) => [o.chave, o.ndps]), [[CHAVE_OUTRA, 3], [CHAVE_ORFA, 20]]);
+  });
+});
+
+test("órfã de homologação aparece marcada e não é somada", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2026-08-20", { tpAmb: "2" }));
+
+    const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+
+    assert.deepEqual(body.orfas.map((o: any) => [o.chave, o.homologacao]), [[CHAVE_ORFA, true]]);
+    assert.equal(body.total, 10);
+    assert.equal(body.quantidade, 1);
+  });
+});
+
+// O painel cria o banco vazio ao subir: é o que sobra quando o original se perde.
+test("banco perdido: todo XML autorizado vira órfã", async () => {
+  await comNotas(
+    async ({ base, dbPath }) => {
+      assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, {
+        competencias: [{ competencia: "2026-08", total: 0, quantidade: 0, estimada: false, orfas: 1 }],
+        foraDoTotal: 0,
+        xmlsNaoLidos: 0,
+      });
+    },
+    async (_dbPath, outputDir) => {
+      await mkdir(join(outputDir, "autorizacao"));
+      await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2026-08-20"));
+    },
+  );
+});
+
+test("nome fora de 50 dígitos, chave divergente, XML ilegível ou sem competência não são órfãs", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    const pasta = join(outputDir, "autorizacao");
+    const curta = "8".repeat(49);
+    const semCompetencia = "9".repeat(50);
+    const ilegivel = "8".repeat(50);
+    // Nome certo, chave de outra Nota por dentro.
+    await writeFile(join(pasta, `${CHAVE_ORFA}.xml`), xmlAutorizado(orfaDe(CHAVE_OUTRA, "2026-08-20")));
+    await writeFile(join(pasta, `${curta}.xml`), xmlAutorizado(orfaDe(CHAVE_OUTRA, "2026-08-20")));
+    await writeFile(join(pasta, "copia 11144477735.xml"), xmlAutorizado(orfaDe(CHAVE_OUTRA, "2026-08-20")));
+    await writeFile(join(pasta, "leia-me.txt"), "não é XML");
+    await writeFile(join(pasta, `${ilegivel}.xml`), "<NFSe>quebrado");
+    await gravarXml(outputDir, orfaDe(semCompetencia, "2026-13-01"));
+
+    const avisos = await comAvisos(async () => {
+      for (let vez = 0; vez < 2; vez++) {
+        const { status, body } = await json(`${base}/api/notas?competencia=2026-08`);
+        assert.equal(status, 200);
+        assert.deepEqual(body.orfas, []);
+        assert.equal(body.xmlsNaoLidos, 5);
+      }
+      assert.equal((await json(`${base}/api/notas/competencias`)).body.xmlsNaoLidos, 5);
+    });
+
+    for (const trecho of [CHAVE_ORFA, curta + ".xml", ilegivel, semCompetencia, "copia 111...35"]) {
+      assert.equal(avisos.filter((aviso) => aviso.includes(trecho)).length, 1, trecho);
+    }
+    assert.ok(!avisos.some((aviso) => aviso.includes("11144477735") || aviso.includes("leia-me")));
+  });
+});
+
+test("órfã que é link, ou em pasta autorizacao que aponta para fora, é recusada com aviso", async (t) => {
+  await comNotas(async ({ base, root, outputDir }) => {
+    const pasta = join(outputDir, "autorizacao");
+    const fora = join(root, "fora");
+    await mkdir(fora);
+    await writeFile(join(fora, `${CHAVE_ORFA}.xml`), xmlAutorizado(orfaDe(CHAVE_ORFA, "2026-08-20")));
+    const orfas = async () => (await json(`${base}/api/notas?competencia=2026-08`)).body.orfas;
+
+    await rm(pasta, { recursive: true });
+    await symlink(fora, pasta, "junction");
+    await comAvisos(async () => {
+      const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+      assert.deepEqual([body.orfas, body.xmlsNaoLidos, body.orfasIndisponiveis], [[], 0, "autorizacao/ é link"]);
+    });
+
+    await rm(pasta);
+    await mkdir(pasta);
+    try {
+      await symlink(join(fora, `${CHAVE_ORFA}.xml`), join(pasta, `${CHAVE_ORFA}.xml`), "file");
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+      return t.skip("sem permissão para criar symlink de arquivo");
+    }
+    const avisos = await comAvisos(async () => {
+      assert.deepEqual(await orfas(), []);
+      assert.equal((await json(`${base}/api/notas?competencia=2026-08`)).body.xmlsNaoLidos, 1);
+    });
+    assert.equal(avisos.filter((aviso) => aviso.includes("órfã") && aviso.includes(CHAVE_ORFA)).length, 1);
+  });
+});
+
+test("Nota sem nenhuma data válida conta em foraDoTotal, com ou sem XML recusado", async () => {
+  await comNotas(
+    async ({ base }) => {
+      await comAvisos(async () => {
+        assert.deepEqual((await json(`${base}/api/notas/competencias`)).body, { competencias: [], foraDoTotal: 2, xmlsNaoLidos: 0 });
+        assert.equal((await json(`${base}/api/notas?competencia=2026-08`)).body.foraDoTotal, 2);
+      });
+    },
+    async (dbPath, outputDir) => {
+      initDb(dbPath);
+      registrarNota({ chave_acesso: CHAVE_A, ndps: 1, emitida_em: "ontem" });
+      registrarNota({ chave_acesso: CHAVE_B, ndps: 2, emitida_em: "" });
+      await mkdir(join(outputDir, "autorizacao"));
+      // XML sem competência utilizável: a Nota continua no banco, logo não é órfã.
+      await gravarXml(outputDir, orfaDe(CHAVE_B, "2026-13-01"));
+    },
+  );
+});
+
+test("PDF em cache truncado aparece como indisponível, na Nota e na órfã", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2026-08-20"));
+    const gravarPdfs = async (conteudo: string) => {
+      for (const chave of [CHAVE_E, CHAVE_ORFA]) await writeFile(join(outputDir, `danfse-${chave}.pdf`), conteudo);
+    };
+    const temPdf = async () => {
+      const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+      return [body.notas[0].temPdf, body.orfas[0].temPdf];
+    };
+    // Maior que as pontas lidas.
+    const corpo = "%PDF-1.4\n" + "x".repeat(5000);
+
+    await comAvisos(async () => {
+      for (const [conteudo, esperado] of [
+        [corpo + "\n%%EOF\n", true],
+        [corpo + "\n%%EOF\n" + " ".repeat(900), true],
+        [corpo, false],
+        // %%EOF só no começo não vale.
+        ["%PDF %%EOF" + "x".repeat(5000), false],
+        ["x".repeat(5000) + "\n%%EOF\n", false],
+        ["%PDF %%EOF", true],
+        ["%PD", false],
+        ["", false],
+      ] as Array<[string, boolean]>) {
+        await gravarPdfs(conteudo);
+        assert.deepEqual(await temPdf(), [esperado, esperado], conteudo.slice(0, 12) + " " + conteudo.length);
+      }
+    });
+  });
+});
+
+test("o alerta das órfãs e o de fora do total concordam em número", () => {
+  const html = readFileSync(new URL("./painel.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const fonte = /const contarNotas[\s\S]*?(?=\nasync function carregarFechamento)/.exec(html)?.[0];
+  assert.ok(fonte, "textos do alerta não encontrados");
+  const { tituloDasOrfas, alertaDoTotal } = new Function(fonte + "\nreturn { tituloDasOrfas, alertaDoTotal };")();
+
+  assert.equal(tituloDasOrfas(1), "1 Nota autorizada fora do banco, não somada");
+  assert.equal(tituloDasOrfas(2), "2 Notas autorizadas fora do banco, não somadas");
+  assert.equal(alertaDoTotal([], 0), "");
+  assert.equal(alertaDoTotal([], 1), "Atenção: 1 Nota fora do total: sem data válida.");
+  assert.equal(
+    alertaDoTotal([{ competenciaEstimada: false, valor: null }], 2),
+    "Atenção: 1 Nota sem valor, fora do total; 2 Notas fora do total: sem data válida.",
+  );
+});
+
+test("mês só de órfãs mais novo que os do banco vem primeiro na lista", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2026-11-05"));
+
+    const { competencias } = (await json(`${base}/api/notas/competencias`)).body;
+
+    assert.deepEqual(competencias.map((c: any) => c.competencia), ["2026-11", "2026-10", "2026-09", "2026-08"]);
+  });
+});
+
+test(".XML sem registro é órfã; com registro no banco não é órfã nem aviso", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    const pasta = join(outputDir, "autorizacao");
+    await writeFile(join(pasta, `${CHAVE_ORFA}.XML`), xmlAutorizado(orfaDe(CHAVE_ORFA, "2026-08-20")));
+    await writeFile(join(pasta, `${CHAVE_C}.XML`), xmlAutorizado(orfaDe(CHAVE_C, "2026-08-20")));
+
+    const avisos = await comAvisos(async () => {
+      const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+      assert.deepEqual(body.orfas.map((o: any) => [o.chave, o.temXml]), [[CHAVE_ORFA, true]]);
+      assert.equal(body.xmlsNaoLidos, 0);
+    });
+
+    assert.deepEqual(avisos, []);
+  });
+});
+
+test("PDF corrompido que não mudou é avisado uma vez só na listagem", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await writeFile(join(outputDir, `danfse-${CHAVE_E}.pdf`), "%PDF pela metade, aviso unico");
+
+    const avisos = await comAvisos(async () => {
+      for (let vez = 0; vez < 3; vez++) await json(`${base}/api/notas?competencia=2026-08`);
+    });
+
+    assert.equal(avisos.filter((aviso) => aviso.includes("corrompido") && aviso.includes(CHAVE_E)).length, 1);
+  });
+});
+
+test("autorizacao que não pode ser listada não derruba o Fechamento e é sinalizada", async () => {
+  await comNotas(async ({ dbPath, outputDir }) => {
+    // NUL no caminho: falha que não é "não existe" nem "não é pasta", em qualquer sistema.
+    const ilegivel = outputDir + "\0";
+    const motivo = "não foi possível listar autorizacao/ (ERR_INVALID_ARG_VALUE)";
+
+    const avisos = await comAvisos(async () => {
+      const mes = await notasDaCompetencia(dbPath, ilegivel, "2026-08");
+      assert.equal(mes.orfasIndisponiveis, motivo);
+      assert.equal(mes.total, 777.77);
+      assert.equal((await listarCompetencias(dbPath, ilegivel)).orfasIndisponiveis, motivo);
+    });
+
+    assert.ok(avisos.some((aviso) => aviso.includes("órfãs não procuradas")));
+  });
+});
+
+/** Nó de DOM mínimo: guarda filhos, classe e o clique. */
+function no(texto = "", classe = ""): any {
+  return {
+    textContent: texto,
+    className: classe,
+    dataset: {} as Record<string, string>,
+    filhos: [] as any[],
+    hidden: false,
+    disabled: false,
+    focado: false,
+    focus() { this.focado = true; },
+    append(...novos: any[]) { this.filhos.push(...novos); },
+    replaceChildren(...novos: any[]) { this.filhos = novos; },
+    todos(): any[] { return this.filhos.flatMap((f: any) => (typeof f === "string" ? [] : [f, ...f.todos()])); },
+  };
+}
+
+function trecho(de: string, ate: string): string {
+  const html = readFileSync(new URL("./painel.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const inicio = html.indexOf(de);
+  const fim = html.indexOf(ate);
+  assert.ok(inicio > 0 && fim > inicio, de);
+  return html.slice(inicio, fim);
+}
+
+/** carregarFechamento e os itens de órfã da página, com DOM e respostas falsos. */
+async function fechamentoNaTela(resumo: object, mes: object) {
+  const elementos: Record<string, any> = {};
+  const el = (id: string) => (elementos[id] ??= no());
+  const baixados: Array<[any, string]> = [];
+  const avisos: string[] = [];
+  const paraODas: unknown[][] = [];
+  const carregar = new Function(
+    "document", "buscarJson", "avisoFechamento", "elemento", "botao", "avisoDaLinha", "baixarArquivo", "brl",
+    "Option", "history", "mostrarDas",
+    "let pedidoFechamento = 0, competencias = [];\n" +
+      "const soltarArquivos = () => {}, abrirDas = () => {}, linhaDaNota = () => [];\n" +
+      "const competenciaDaUrl = () => '', urlDaCompetencia = () => '', rotuloDaCompetencia = () => '';\n" +
+      "const vizinhas = () => ({});\n" +
+      trecho("function arquivosDaNota", "function linhaDaNota") +
+      trecho("const contarNotas", "// --- Conferência do DAS") +
+      "return carregarFechamento;",
+  )(
+    { getElementById: el, createElement: () => no() },
+    async (url: string) => (url.endsWith("competencias") ? resumo : mes),
+    (texto: string) => { avisos.push(texto); },
+    (_tag: string, texto: string, classe?: string) => no(texto, classe),
+    (texto: string, aoClicar: () => void) => Object.assign(no(texto), { clicar: aoClicar }),
+    (classe?: string) => no("", classe),
+    (alvo: any, tipo: string) => { baixados.push([alvo, tipo]); },
+    { format: (valor: number) => `R$ ${valor}` },
+    function Option() { return no(); },
+    { replaceState() {} },
+    (...args: unknown[]) => { paraODas.push(args); },
+  );
+  await carregar();
+  return { el, avisos, baixados, paraODas, carregar };
+}
+
+const MES_VAZIO = { notas: [], orfas: [], total: 0, quantidade: 0, foraDoTotal: 0, xmlsNaoLidos: 0 };
+const ORFA_NA_TELA = {
+  chave: CHAVE_ORFA, ndps: 7, nNFSe: "200", tomador: "Tomador", valor: 5, homologacao: false, temXml: true, temPdf: false,
+};
+const resumoDe = (foraDoTotal = 0) => ({ competencias: [{ competencia: "2026-08" }], foraDoTotal });
+
+test("mês só de órfãs mostra o alerta, e o botão do item baixa a chave dele", async () => {
+  const tela = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas: [ORFA_NA_TELA] });
+
+  assert.equal(tela.el("fech-alerta").hidden, false);
+  assert.equal(tela.el("fech-conteudo").hidden, false);
+  assert.equal(tela.el("fech-orfas").hidden, false);
+  assert.equal(tela.el("fech-orfas-titulo").textContent, "1 Nota autorizada fora do banco, não somada");
+  const [item, ...resto] = tela.el("fech-orfas-lista").filhos;
+  assert.equal(resto.length, 0);
+  item.todos().find((n: any) => n.textContent === "Baixar XML").clicar();
+  const [[alvo, tipo]] = tela.baixados;
+  assert.equal(tipo, "xml");
+  assert.equal(alvo.dataset.chave, CHAVE_ORFA);
+  // O download escreve o resultado dentro do próprio item.
+  assert.deepEqual(
+    alvo.todos().map((n: any) => n.className).filter((c: string) => c.startsWith("status-")),
+    ["status-pdf", "status-xml"],
+  );
+});
+
+test("sem órfã e sem aviso não há alerta; fora do total e busca falha aparecem", async () => {
+  assert.equal((await fechamentoNaTela(resumoDe(), MES_VAZIO)).el("fech-alerta").hidden, true);
+
+  // O número vem da mesma leitura que o total, não do resumo.
+  const comFora = await fechamentoNaTela(resumoDe(9), { ...MES_VAZIO, foraDoTotal: 1 });
+  assert.equal(comFora.el("fech-alerta").hidden, false);
+  assert.equal(comFora.el("fech-orfas").hidden, true);
+  assert.equal(comFora.el("fech-alerta-texto").textContent, "Atenção: 1 Nota fora do total: sem data válida.");
+
+  const semBusca = await fechamentoNaTela(resumoDe(), {
+    ...MES_VAZIO, orfasIndisponiveis: "pasta autorizacao/ não existe", xmlsNaoLidos: 2,
+  });
+  assert.equal(
+    semBusca.el("fech-alerta-texto").textContent,
+    "Busca de Notas fora do banco não rodou: pasta autorizacao/ não existe. 2 XML(s) em autorizacao/ não lido(s); veja o terminal.",
+  );
+
+  const semMes = await fechamentoNaTela({ competencias: [], foraDoTotal: 1 }, MES_VAZIO);
+  assert.equal(semMes.avisos.at(-1), "Atenção: 1 Nota fora do total: sem data válida.");
+
+  const novo = await fechamentoNaTela(
+    { competencias: [], foraDoTotal: 0, xmlsNaoLidos: 0, orfasIndisponiveis: "pasta autorizacao/ não existe" },
+    MES_VAZIO,
+  );
+  assert.equal(
+    novo.avisos.at(-1),
+    "Nenhuma Nota registrada ainda. Busca de Notas fora do banco não rodou: pasta autorizacao/ não existe.",
+  );
+});
+
+test("rodapé aparece em mês só de órfãs, e o DAS recebe as órfãs e o fora do total", async () => {
+  const comOrfa = await fechamentoNaTela(resumoDe(9), { ...MES_VAZIO, orfas: [ORFA_NA_TELA], foraDoTotal: 3 });
+  assert.equal(comOrfa.el("fech-rodape").hidden, false);
+  assert.deepEqual(comOrfa.paraODas, [[0, false, false, 0, [ORFA_NA_TELA], 3, undefined, 0]]);
+
+  assert.equal((await fechamentoNaTela(resumoDe(), MES_VAZIO)).el("fech-rodape").hidden, true);
+});
+
+test("as órfãs além das 50 primeiras aparecem em levas pelo botão, com os mesmos downloads", async () => {
+  const orfas = Array.from({ length: 120 }, (_, i) => ({ ...ORFA_NA_TELA, chave: String(i + 1).padStart(50, "0") }));
+  const tela = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas });
+  const itens = () => tela.el("fech-orfas-lista").filhos;
+  const mais = tela.el("fech-orfas-mais");
+  const focados = () => itens().flatMap((item: any, i: number) => (item.focado ? [i] : []));
+
+  // O DOM falso cria qualquer id: o botão precisa existir na marcação.
+  assert.match(readFileSync(new URL("./painel.html", import.meta.url), "utf8"), /<button type="button" id="fech-orfas-mais" hidden><\/button>/);
+
+  assert.equal(tela.el("fech-orfas-titulo").textContent, "120 Notas autorizadas fora do banco, não somadas");
+  assert.deepEqual([itens().length, mais.hidden, mais.textContent], [50, false, "Mostrar mais 50"]);
+  assert.deepEqual(focados(), []);
+
+  mais.onclick();
+  assert.deepEqual([itens().length, mais.hidden, mais.textContent], [100, false, "Mostrar mais 20"]);
+  assert.deepEqual(focados(), [50]);
+  assert.equal(itens()[50].tabIndex, -1);
+
+  mais.onclick();
+  assert.deepEqual([itens().length, mais.hidden], [120, true]);
+  assert.deepEqual(focados(), [50, 100]);
+  itens()[119].todos().find((n: any) => n.textContent === "Baixar PDF").clicar();
+  const [[alvo, tipo]] = tela.baixados;
+  assert.deepEqual([tipo, alvo.dataset.chave], ["pdf", "00000000000000000000000000000000000000000000000120"]);
+
+  // Trocar de mês recarrega: volta às 50 primeiras.
+  await tela.carregar();
+  assert.deepEqual([itens().length, mais.hidden, mais.textContent], [50, false, "Mostrar mais 50"]);
+});
+
+test("com 52 órfãs o botão oferece as 2 que faltam; até 50 não há botão", async () => {
+  const orfas = Array.from({ length: 52 }, () => ORFA_NA_TELA);
+  const tela = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas });
+  assert.equal(tela.el("fech-orfas-lista").filhos.length, 50);
+  assert.equal(tela.el("fech-orfas-mais").textContent, "Mostrar mais 2");
+
+  const justas = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas: orfas.slice(0, 50) });
+  assert.equal(justas.el("fech-orfas-mais").hidden, true);
+});
+
+test("arquivo no lugar da pasta autorizacao é dito na resposta, não vira lista vazia calada", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    const pasta = join(outputDir, "autorizacao");
+    await rm(pasta, { recursive: true });
+    await writeFile(pasta, "arquivo no lugar da pasta");
+
+    await comAvisos(async () => {
+      for (const rota of ["/api/notas/competencias", "/api/notas?competencia=2026-08"]) {
+        const { status, body } = await json(`${base}${rota}`);
+        assert.equal(status, 200, rota);
+        assert.equal(body.orfasIndisponiveis, "autorizacao não é uma pasta", rota);
+      }
+    });
+  });
+});
+
+test("XML com menos de 60 s não é órfã nem não lido: pode ser emissão em andamento", async () => {
+  await comNotas(
+    async ({ base, outputDir }) => {
+      const pasta = join(outputDir, "autorizacao");
+      await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2026-08-20"));
+      await writeFile(join(pasta, `${CHAVE_OUTRA}.xml`), "<NFSe>pela metade");
+      const ler = async () => {
+        const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+        return [body.orfas.length, body.xmlsNaoLidos];
+      };
+
+      await comAvisos(async () => {
+        assert.deepEqual(await ler(), [0, 0]);
+        const antes = new Date(Date.now() - 61_000);
+        for (const chave of [CHAVE_ORFA, CHAVE_OUTRA]) await utimes(join(pasta, `${chave}.xml`), antes, antes);
+        assert.deepEqual(await ler(), [1, 1]);
+      });
+    },
+    semear,
+    null,
+  );
+});
+
+test("nDPS além do inteiro seguro vira null em vez de um número errado", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2026-08-20", { nDPS: "9007199254740993" }));
+
+    const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+
+    assert.equal(body.orfas[0].ndps, null);
+  });
+});
+
+test("arquivo recusado é avisado uma vez por versão, não a cada consulta", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    const pasta = join(outputDir, "autorizacao");
+    // Pasta no lugar do arquivo é recusa que não depende de permissão para criar link.
+    for (const chave of [CHAVE_C, CHAVE_ORFA]) await mkdir(join(pasta, `${chave}.xml`));
+    await mkdir(join(outputDir, `danfse-${CHAVE_E}.pdf`));
+
+    const avisos = await comAvisos(async () => {
+      for (let vez = 0; vez < 2; vez++) {
+        await json(`${base}/api/notas?competencia=2026-08`);
+        await json(`${base}/api/notas/competencias`);
+      }
+    });
+
+    assert.equal(avisos.length, 3);
+    for (const chave of [CHAVE_C, CHAVE_ORFA, CHAVE_E]) {
+      assert.equal(avisos.filter((aviso) => aviso.includes(chave)).length, 1, chave);
+    }
+  });
+});
+
+test("a lista de competências não abre os PDFs", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await writeFile(join(outputDir, `danfse-${CHAVE_E}.pdf`), "%PDF cortado");
+
+    const avisos = await comAvisos(async () => { await json(`${base}/api/notas/competencias`); });
+
+    assert.deepEqual(avisos, []);
+  });
+});
+
+test("arquivo que some da pasta é esquecido: se voltar, é avisado de novo", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    const nomeRuim = join(outputDir, "autorizacao", "copia-sintetica.xml");
+    const xmlRuim = join(outputDir, "autorizacao", `${CHAVE_OUTRA}.xml`);
+    const data = new Date("2030-01-01T00:00:00Z");
+    const gravar = async () => {
+      for (const caminho of [nomeRuim, xmlRuim]) {
+        await writeFile(caminho, "<NFSe>quebrado");
+        await utimes(caminho, data, data);
+      }
+    };
+    const ler = () => json(`${base}/api/notas?competencia=2026-08`);
+
+    const avisos = await comAvisos(async () => {
+      await gravar();
+      await ler();
+      await rm(nomeRuim);
+      await rm(xmlRuim);
+      await ler();
+      await gravar();
+      await ler();
+    });
+
+    assert.equal(avisos.filter((aviso) => aviso.includes("copia-sintetica")).length, 2);
+    assert.equal(avisos.filter((aviso) => aviso.includes(CHAVE_OUTRA)).length, 2);
+  });
+});
+
+test("órfã sem permissão de leitura conta como não lida", async (t) => {
+  // chmod não tira a leitura no Windows nem do root.
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("não há como forçar EACCES aqui");
+  await comNotas(async ({ base, outputDir }) => {
+    const caminho = join(outputDir, "autorizacao", `${CHAVE_ORFA}.xml`);
+    await gravarXml(outputDir, orfaDe(CHAVE_ORFA, "2026-08-20"));
+    await chmod(caminho, 0o000);
+
+    await comAvisos(async () => {
+      const { status, body } = await json(`${base}/api/notas?competencia=2026-08`);
+      assert.equal(status, 200);
+      assert.deepEqual(body.orfas, []);
+      assert.equal(body.xmlsNaoLidos, 1);
+    });
+  });
+});
+
+test("o corte em 50 não esconde a órfã de produção atrás das de homologação", async () => {
+  const homologacao = Array.from({ length: 50 }, () => ({ ...ORFA_NA_TELA, homologacao: true }));
+  const producao = { ...ORFA_NA_TELA, chave: CHAVE_OUTRA };
+  const tela = await fechamentoNaTela(resumoDe(), { ...MES_VAZIO, orfas: [...homologacao, producao] });
+
+  const [primeiro] = tela.el("fech-orfas-lista").filhos;
+  assert.ok(primeiro.todos().some((n: any) => n.textContent === "Chave " + CHAVE_OUTRA));
+});
+
+test("PDF corrompido que some e volta é avisado de novo", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    const caminho = join(outputDir, `danfse-${CHAVE_E}.pdf`);
+    const data = new Date("2030-01-01T00:00:00Z");
+    const gravar = async () => {
+      await writeFile(caminho, "%PDF cortado e esquecido");
+      await utimes(caminho, data, data);
+    };
+    const ler = () => json(`${base}/api/notas?competencia=2026-08`);
+
+    const avisos = await comAvisos(async () => {
+      await gravar();
+      await ler();
+      await rm(caminho);
+      await ler();
+      await gravar();
+      await ler();
+    });
+
+    assert.equal(avisos.filter((aviso) => aviso.includes("corrompido")).length, 2);
+  });
+});
+
+test("autorizacao que é junction para outra pasta da saída não é varrida", async (t) => {
+  await comNotas(async ({ base, outputDir }) => {
+    const pasta = join(outputDir, "autorizacao");
+    const backup = join(outputDir, "backup");
+    await rm(pasta, { recursive: true });
+    await mkdir(backup);
+    await writeFile(join(backup, `${CHAVE_ORFA}.xml`), xmlAutorizado(orfaDe(CHAVE_ORFA, "2026-08-20")));
+    await writeFile(join(backup, "copia 11144477735.xml"), "<NFSe/>");
+    try {
+      await symlink(backup, pasta, "junction");
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+      return t.skip("sem permissão para criar junction");
+    }
+
+    const avisos = await comAvisos(async () => {
+      const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+      assert.deepEqual(body.orfas, []);
+      assert.equal(body.xmlsNaoLidos, 0);
+      assert.equal(body.orfasIndisponiveis, "autorizacao/ é link");
+      const lista = (await json(`${base}/api/notas/competencias`)).body;
+      assert.equal(lista.orfasIndisponiveis, "autorizacao/ é link");
+    });
+
+    assert.ok(!avisos.some((aviso) => aviso.includes("copia") || aviso.includes(CHAVE_ORFA)));
+  });
+});
+
+/**
+ * Notas com a chave do banco fora do padrão. registrarNota recusa essas formas (só um banco
+ * mexido à mão as tem), então entram com uma chave válida e são trocadas por SQL.
+ */
+function comChavesTortas(dbPath: string, linhas: Array<[bruta: string, emitidaEm: string, valor: number]>): void {
+  initDb(dbPath);
+  linhas.forEach(([, emitidaEm, valor], i) => {
+    nota(`venda-torta-${i}`, String(i + 1).repeat(50), i + 1, emitidaEm, valor, "Venda", "52998224725");
+  });
+  const db = new DatabaseSync(dbPath);
+  const trocar = db.prepare("UPDATE notas SET chave_acesso = ? WHERE chave_acesso = ?");
+  linhas.forEach(([bruta], i) => trocar.run(bruta, String(i + 1).repeat(50)));
+  db.close();
+}
+
+const SEIS = "66666666666666666666666666666666666666666666666666";
+const SETE = "77777777777777777777777777777777777777777777777777";
+
+test("chave com prefixo NFS no banco: a Nota vai para o mês do XML, uma vez só, e não é órfã", async () => {
+  await comNotas(
+    async ({ base, outputDir }) => {
+      await writeFile(join(outputDir, `danfse-${SEIS}.pdf`), "%PDF sintetico %%EOF");
+
+      const avisos = await comAvisos(async () => {
+        for (let vez = 0; vez < 2; vez++) {
+          const agosto = (await json(`${base}/api/notas?competencia=2026-08`)).body;
+          assert.deepEqual(
+            agosto.notas.map((n: any) => [n.chave, n.competenciaEstimada, n.valor, n.temXml, n.temPdf]),
+            [[SEIS, false, 500, true, true]],
+          );
+          assert.deepEqual(agosto.orfas, []);
+          assert.equal(agosto.total, 500);
+        }
+        assert.deepEqual((await json(`${base}/api/notas/competencias`)).body.competencias, [
+          { competencia: "2026-08", total: 500, quantidade: 1, estimada: false, orfas: 0 },
+        ]);
+        // O botão da linha usa a chave mostrada.
+        assert.equal((await fetch(`${base}/api/notas/${SEIS}/xml`)).status, 200);
+      });
+
+      assert.deepEqual(avisos, [
+        `[notas] chave fora do padrão no banco; usada a forma de 50 dígitos, chave ${SEIS}`,
+      ]);
+    },
+    async (dbPath, outputDir) => {
+      comChavesTortas(dbPath, [[`NFS${SEIS}`, "2026-09-01T15:00:00.000Z", 20]]);
+      await mkdir(join(outputDir, "autorizacao"));
+      await gravarXml(outputDir, orfaDe(SEIS, "2026-08-20"));
+    },
+  );
+});
+
+test("XML de homologação atrás de chave com espaços leva o selo e não é somado", async () => {
+  await comNotas(
+    async ({ base }) => {
+      await comAvisos(async () => {
+        const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+
+        assert.deepEqual(body.notas.map((n: any) => [n.chave, n.homologacao, n.valor]), [[SETE, true, 500]]);
+        assert.deepEqual(body.orfas, []);
+        assert.equal(body.total, 0);
+        assert.equal(body.quantidade, 0);
+      });
+    },
+    async (dbPath, outputDir) => {
+      comChavesTortas(dbPath, [[` ${SETE} `, "2026-08-02T15:00:00.000Z", 20]]);
+      await mkdir(join(outputDir, "autorizacao"));
+      await gravarXml(outputDir, orfaDe(SETE, "2026-08-20", { tpAmb: "2" }));
+    },
+  );
+});
+
+test("chave que não chega a 50 dígitos fica como está no banco, com os dados dele", async () => {
+  const curtaComEspacos = ` ${"6".repeat(49)} `;
+  const curtaComPrefixo = `NFS${"7".repeat(49)}`;
+  await comNotas(
+    async ({ base }) => {
+      const avisos = await comAvisos(async () => {
+        const { body } = await json(`${base}/api/notas?competencia=2026-08`);
+
+        assert.deepEqual(
+          body.notas.map((n: any) => [n.chave, n.competenciaEstimada, n.temXml, n.valor]),
+          [
+            [" 6666666666666666666666666666666666666666666666666 ", true, false, 10],
+            ["NFS7777777777777777777777777777777777777777777777777", true, false, 20],
+          ],
+        );
+        assert.equal(body.total, 30);
+      });
+      assert.ok(!avisos.some((aviso) => aviso.includes("fora do padrão")));
+    },
+    async (dbPath) => {
+      comChavesTortas(dbPath, [
+        [curtaComEspacos, "2026-08-01T15:00:00.000Z", 10],
+        [curtaComPrefixo, "2026-08-02T15:00:00.000Z", 20],
+      ]);
+    },
+  );
+});
+
+test("duas linhas para a mesma chave: o XML é somado uma vez, e a outra fica com os dados do banco", async () => {
+  // Com a linha de chave exata, ela é a dona do XML; só com linhas tortas, a primeira.
+  for (const [dona, outra] of [[SEIS, ` ${SEIS} `], [`NFS${SEIS}`, ` ${SEIS} `]]) {
+    await comNotas(
+      async ({ base }) => {
+        const avisos = await comAvisos(async () => {
+          for (let vez = 0; vez < 2; vez++) {
+            const agosto = (await json(`${base}/api/notas?competencia=2026-08`)).body;
+            assert.deepEqual(agosto.notas.map((n: any) => [n.chave, n.valor]), [[SEIS, 500]]);
+            assert.equal(agosto.total, 500);
+            assert.deepEqual(agosto.orfas, []);
+          }
+          const setembro = (await json(`${base}/api/notas?competencia=2026-09`)).body;
+          assert.deepEqual(
+            setembro.notas.map((n: any) => [n.chave, n.valor, n.competenciaEstimada, n.temXml]),
+            [[outra, 30, true, false]],
+          );
+        });
+        // O aviso é um por processo: a segunda volta do laço não o repete.
+        assert.ok(avisos.filter((aviso) => aviso.includes("repetida")).length <= 1);
+        if (dona === SEIS) {
+          assert.deepEqual(avisos.filter((aviso) => aviso.includes("repetida")), [
+            `[notas] chave repetida no banco; linha fora do padrão mantida com os dados do banco, chave ${SEIS}`,
+          ]);
+        }
+      },
+      async (dbPath, outputDir) => {
+        comChavesTortas(dbPath, [
+          [dona, "2026-08-02T15:00:00.000Z", 20],
+          [outra, "2026-09-02T15:00:00.000Z", 30],
+        ]);
+        await mkdir(join(outputDir, "autorizacao"));
+        await gravarXml(outputDir, orfaDe(SEIS, "2026-08-20"));
+      },
+    );
+  }
+});
+
+test("o mês só confere os PDFs dele, e trocar de mês não repete o aviso", async () => {
+  await comNotas(async ({ base, outputDir }) => {
+    await writeFile(join(outputDir, `danfse-${CHAVE_E}.pdf`), "%PDF cortado em agosto");
+    const ler = (mes: string) => json(`${base}/api/notas?competencia=${mes}`);
+
+    const outroMes = await comAvisos(async () => { await ler("2026-09"); });
+    assert.deepEqual(outroMes, []);
+
+    const avisos = await comAvisos(async () => {
+      await ler("2026-08");
+      await ler("2026-09");
+      await ler("2026-08");
+    });
+    assert.equal(avisos.filter((aviso) => aviso.includes(CHAVE_E)).length, 1);
+  });
+});
+
+/** Arquivo aberto falso: tamanho informado e quantos bytes cada leitura consegue entregar. */
+function aberto(conteudo: Buffer, tamanhoInformado = conteudo.length) {
+  return {
+    stat: async () => ({ size: tamanhoInformado, mtimeMs: 5 }),
+    read: async (destino: Buffer, inicio: number, tamanho: number, posicao: number) => ({
+      bytesRead: posicao < conteudo.length ? conteudo.copy(destino, inicio, posicao, posicao + tamanho) : 0,
+    }),
+  } as any;
+}
+
+test("as pontas do PDF usam o tamanho do arquivo aberto; leitura curta não vale", async () => {
+  const pdf = Buffer.from("%PDF-1.4\n" + "x".repeat(3000) + "\n%%EOF\n");
+
+  const inteiro = await lerPontas(aberto(pdf));
+  assert.equal(inteiro.versao, `5:${pdf.length}`);
+  assert.equal(inteiro.pontas?.subarray(0, 4).toString(), "%PDF");
+  assert.equal(inteiro.pontas?.subarray(-7).toString(), "\n%%EOF\n");
+
+  // O arquivo encolheu entre o stat e a leitura.
+  assert.equal((await lerPontas(aberto(pdf.subarray(0, 2000), pdf.length))).pontas, null);
+  assert.equal((await lerPontas(aberto(pdf.subarray(0, 3), pdf.length))).pontas, null);
+});
+
+test("PDF corrompido com outra caixa no nome também é avisado uma vez só", async (t) => {
+  if (process.platform !== "win32") return t.skip("só o Windows acha o arquivo com outra caixa");
+  await comNotas(async ({ base, outputDir }) => {
+    await writeFile(join(outputDir, `DANFSe-${CHAVE_E}.PDF`), "%PDF cortado, outra caixa");
+
+    const avisos = await comAvisos(async () => {
+      for (let vez = 0; vez < 3; vez++) await json(`${base}/api/notas?competencia=2026-08`);
+    });
+
+    assert.equal(avisos.filter((aviso) => aviso.includes(CHAVE_E)).length, 1);
   });
 });

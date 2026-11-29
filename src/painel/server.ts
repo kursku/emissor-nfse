@@ -97,6 +97,8 @@ export interface PainelDependencies {
   marcarTentativaRejeitada?: typeof marcarTentativaRejeitada;
   buscarChaveNoXmlPorNdps?: typeof buscarChaveNoXmlPorNdps;
   outputDir?: string;
+  /** Idade mínima de um XML sem registro para contar como órfã; o padrão é o de notas-locais. */
+  idadeMinimaOrfaMs?: number;
   gerarDanfsePdf?: GerarPdf;
   /** Só para teste: o padrão é PRAZO_GERACAO_PDF_MS. */
   prazoPdfMs?: number;
@@ -378,7 +380,7 @@ export function createPainelApp(deps: PainelDependencies = {}) {
   }
 
   app.get('/api/notas/competencias', async (_req, res) => {
-    await responderNotas(res, () => listarCompetencias(dbPath, pastaDasNotas()));
+    await responderNotas(res, () => listarCompetencias(dbPath, pastaDasNotas(), deps.idadeMinimaOrfaMs));
   });
 
   app.get('/api/notas', async (req, res) => {
@@ -387,7 +389,7 @@ export function createPainelApp(deps: PainelDependencies = {}) {
       res.status(400).json({ erro: 'Competência inválida: use AAAA-MM' });
       return;
     }
-    await responderNotas(res, () => notasDaCompetencia(dbPath, pastaDasNotas(), competencia));
+    await responderNotas(res, () => notasDaCompetencia(dbPath, pastaDasNotas(), competencia, deps.idadeMinimaOrfaMs));
   });
 
   // NFSE_DANFSE_BROWSER vem do shell ou do .env, do mesmo jeito que NFSE_OUTPUT_DIR: sem config.ts e sem carregar o .env no processo.
