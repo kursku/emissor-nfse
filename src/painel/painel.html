@@ -1636,13 +1636,17 @@ async function enviarPedido(payload, semGuarda) {
     travarPelaPendente(deOutraAba);
     return;
   }
+  // Guardada antes do pedido: recarregar com ele no ar não solta a emissão. Só o nome do Tomador.
+  const pendente = { iniciadaEm: new Date().toISOString(), vServ: payload.vServ, tomador: payload.tomador.xNome };
+  // Sem ela, outra aba não veria um resultado incerto e emitiria de novo: nada é enviado.
+  if (!guardarPendente(pendente)) {
+    mostrarResultado('Não foi possível gravar a trava de emissão neste navegador (armazenamento bloqueado). Nada foi enviado à SEFIN.', 'erro');
+    return;
+  }
   const btn = document.getElementById('btn-emitir');
   // Sem "disabled", que largaria o foco no body.
   btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Emitindo...';
   mostrarResultado('Enviando para a SEFIN Nacional...' + semGuarda);
-  // Guardada antes do pedido: recarregar com ele no ar não solta a emissão. Só o nome do Tomador.
-  const pendente = { iniciadaEm: new Date().toISOString(), vServ: payload.vServ, tomador: payload.tomador.xNome };
-  const guardada = guardarPendente(pendente);
   // Até prova em contrário o resultado é desconhecido.
   let classe = 'incerta';
   let j = null;
@@ -1672,8 +1676,8 @@ async function enviarPedido(payload, semGuarda) {
     }
   }
   if (classe === 'incerta') {
-    const marcada = guardarPendente({ ...pendente, estado: 'incerta' });
-    travaSoNaMemoria = !guardada && !marcada;
+    // Marca que não grava deixa a pendente de antes do pedido: só sem ela a trava é apenas desta aba.
+    travaSoNaMemoria = !guardarPendente({ ...pendente, estado: 'incerta' }) && !lerPendente();
     travar();
     mostrarResultado(textoDoResultado(classe, j, status) + semGuarda, 'erro');
   }
@@ -1696,7 +1700,7 @@ function classeDaResposta(status, j) {
   const ok = status >= 200 && status < 300;
   switch (j.resultado) {
     case 'autorizada':
-      return ok && typeof j.chaveAcesso === 'string' && /^\d{50}$/.test(j.chaveAcesso) ? 'autorizada' : 'incerta';
+      return ok && j.autorizada === true && typeof j.chaveAcesso === 'string' && /^\d{50}$/.test(j.chaveAcesso) ? 'autorizada' : 'incerta';
     case 'rejeitada':
       return ok && j.autorizada !== true && !j.chaveAcesso
         && listaDeTextos(j.codigosSefin) && listaDeTextos(j.mensagensSefin) ? 'rejeitada' : 'incerta';

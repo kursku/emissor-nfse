@@ -263,19 +263,27 @@ function extrairCodigosSefin(valor: unknown): string[] {
   return [...new Set(textoDiagnostico(valor).match(/\b[EA]\d{3,4}\b/gi) ?? [])];
 }
 
-// A resposta sem os ramos de alerta: nada neles prova recusa. Ilegível vira vazio, que não prova nada.
-function textoSemAvisos(valor: unknown): string {
-  try {
-    return JSON.stringify(valor, (nome, item: unknown) => (ehRamoDeAviso(nome) ? undefined : item)) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-// cStat numérico diferente de 100 e de 0, em qualquer nível, é a SEFIN recusando. Só o valor inteiro conta.
-function temCStatDeRejeicao(texto: string): boolean {
-  return Array.from(texto.matchAll(/"cstat"\s*:\s*(?:"\s*(\d+)\s*"|(\d+)(?=[,}\]]))/gi), (achado) => Number(achado[1] ?? achado[2]))
-    .some((cStat) => cStat !== 100 && cStat !== 0);
+// Prova de recusa só em propriedade real, fora dos ramos de alerta: o que está escrito num texto não conta.
+// A### só vale no campo codigo; cStat, inteiro diferente de 100 e de 0.
+function provaDeRecusa(resposta: unknown): { codigosA: string[]; cStat: boolean } {
+  const codigosA = new Set<string>();
+  let cStat = false;
+  const visitados = new WeakSet<object>();
+  const visitar = (valor: unknown): void => {
+    if (typeof valor !== 'object' || valor === null || visitados.has(valor)) return;
+    visitados.add(valor);
+    for (const [nome, item] of Object.entries(valor)) {
+      if (ehRamoDeAviso(nome)) continue;
+      const texto = typeof item === 'string' ? item.trim() : '';
+      if (/^codigo$/i.test(nome) && /^A\d{3}$/.test(texto)) codigosA.add(texto);
+      if (/^cstat$/i.test(nome) && (Number.isInteger(item) || /^\d+$/.test(texto))) {
+        cStat ||= Number(item) > 0 && Number(item) !== 100;
+      }
+      visitar(item);
+    }
+  };
+  visitar(resposta);
+  return { codigosA: [...codigosA], cStat };
 }
 
 // --- Mascara CPF/CNPJ: 3 primeiros + 2 ultimos digitos — ver mascara.ts ---
@@ -797,15 +805,12 @@ app.post('/api/emitir', async (req, res) => {
       }
     }
     // A classificação da resposta também chama { error } solto de rejeição. Só código ou cStat
-    // provam que a SEFIN recusou. A### só vale no campo codigo: em texto livre casa com UUID e endereço.
+    // provam que a SEFIN recusou.
+    const prova = provaDeRecusa(resultado);
     const codigosDaRejeicao = decisao.estado === 'rejeitada'
-      ? [...new Set([
-          ...decisao.codigos,
-          ...Array.from(textoSemAvisos(resultado).matchAll(/"codigo"\s*:\s*"\s*(A\d{3})\s*"/gi), (achado) => achado[1]!.toUpperCase()),
-        ])]
+      ? [...new Set([...decisao.codigos, ...prova.codigosA])]
       : [];
-    const recusaProvada = decisao.estado === 'rejeitada'
-      && (codigosDaRejeicao.length > 0 || temCStatDeRejeicao(textoSemAvisos(resultado)));
+    const recusaProvada = decisao.estado === 'rejeitada' && (codigosDaRejeicao.length > 0 || prova.cStat);
     const codigosSefin = decisao.estado === 'rejeitada'
       ? codigosDaRejeicao
       : extrairCodigosSefin(resultado);

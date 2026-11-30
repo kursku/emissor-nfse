@@ -246,8 +246,10 @@ test('incerta, em todas as formas: mesma mensagem, sem "NÃO AUTORIZADA", e um �
     ['fetch rejeitado', 'sem-rede', ''],
     ['prazo estourado', 'prazo', ''],
     ['autorizada sem chave', { status: 200, corpo: { resultado: 'autorizada', autorizada: true } }, ''],
-    ['autorizada com chave curta', { status: 200, corpo: { resultado: 'autorizada', chaveAcesso: '7'.repeat(49) } }, ''],
-    ['autorizada com chave que não é texto', { status: 200, corpo: { resultado: 'autorizada', chaveAcesso: [CHAVE] } }, ''],
+    ['autorizada com chave curta', { status: 200, corpo: { ...autorizada.corpo, chaveAcesso: '7'.repeat(49) } }, ''],
+    ['autorizada com chave que não é texto', { status: 200, corpo: { ...autorizada.corpo, chaveAcesso: [CHAVE] } }, ''],
+    ['autorizada com autorizada false', { status: 200, corpo: { ...autorizada.corpo, autorizada: false } }, ''],
+    ['autorizada sem o campo autorizada', { status: 200, corpo: { resultado: 'autorizada', chaveAcesso: CHAVE } }, ''],
     ['autorizada fora do 2xx', { status: 500, corpo: autorizada.corpo }, ''],
     ['rejeitada com autorizada true', { status: 200, corpo: { ...rejeitada, autorizada: true } }, ''],
     ['rejeitada com chave', { status: 200, corpo: { ...rejeitada, chaveAcesso: CHAVE } }, ''],
@@ -373,26 +375,43 @@ test('evento de outra aba durante o próprio pedido é ignorado', async () => {
   assert.equal(p.el('liberar-emissao').hidden, true);
 });
 
-test('uma das duas gravações basta para a trava sobreviver à recarga', async () => {
-  for (const falhaNa of [1, 2]) {
-    const storage = armazem();
-    const gravar = storage.setItem;
-    let n = 0;
-    storage.setItem = function (chave, valor) {
-      if (++n === falhaNa) throw new Error('QuotaExceededError');
-      gravar.call(this, chave, valor);
-    };
-    const p = await pagina({ storage, respostas: ['sem-rede'] });
+test('sem gravar a trava antes do pedido, nada é enviado e o botão fica solto', async () => {
+  const bloqueado = armazem();
+  bloqueado.falha = true;
+  // Cota cheia: ler funciona, gravar não.
+  const cheio = armazem();
+  cheio.setItem = () => { throw new Error('QuotaExceededError'); };
+  for (const [nome, storage] of [['bloqueado', bloqueado], ['cota', cheio]] as const) {
+    const p = await pagina({ storage, respostas: [autorizada] });
     await p.submeter();
-    assert.equal(p.el('resultado').textContent, INCERTA, String(falhaNa));
-    assert.notEqual(guardado(storage), null, String(falhaNa));
+    assert.deepEqual([p.vistos.posts, p.travado()], [0, false], nome);
+    assert.equal(
+      p.el('resultado').textContent,
+      'Não foi possível gravar a trava de emissão neste navegador (armazenamento bloqueado). Nada foi enviado à SEFIN.',
+      nome,
+    );
+    assert.equal(p.el('resultado').className, 'erro', nome);
+    assert.equal(p.el('btn-emitir').textContent, '', nome);
   }
+  const normal = await pagina({ respostas: [autorizada] });
+  await normal.submeter();
+  assert.equal(normal.vistos.posts, 1);
+});
+
+test('cota cheia só na marca de incerta: a pendente fica e a tela não diz que a trava se perde', async () => {
+  const storage = armazem();
+  const p = await pagina({
+    storage, respostas: ['sem-rede'],
+    aoPedir: () => { storage.setItem = () => { throw new Error('QuotaExceededError'); }; },
+  });
+  await p.submeter();
+  assert.equal(p.el('resultado').textContent, INCERTA);
+  assert.deepEqual([p.travado(), guardado(storage).tomador], [true, 'Sintética']);
 });
 
 test('depois de liberar uma trava só em memória, a próxima volta a obedecer a outra aba', async () => {
   const storage = armazem();
-  storage.falha = true;
-  const p = await pagina({ storage, respostas: ['sem-rede'] });
+  const p = await pagina({ storage, respostas: ['sem-rede'], aoPedir: () => { storage.falha = true; } });
   await p.submeter();
   p.el('liberar-emissao').clicar();
   storage.falha = false;
@@ -426,14 +445,16 @@ test('resposta definitiva não apaga a trava de outro envio', async () => {
   assert.equal(storage.dados.get(CHAVE_PENDENTE), PENDENTE);
 });
 
-test('sem localStorage a trava fica na memória, avisa, e outra aba não a solta', async () => {
+test('marca de incerta que não grava: trava na memória, avisa, e outra aba não a solta', async () => {
   const storage = armazem();
-  storage.falha = true;
-  const p = await pagina({ storage, respostas: ['sem-rede'] });
+  const p = await pagina({ storage, respostas: ['sem-rede'], aoPedir: () => { storage.falha = true; } });
   await p.submeter();
   assert.equal(p.el('resultado').textContent, AVISO + SEM_GUARDAR + ' ' + LIBERAR);
   assert.equal(p.travado(), true);
   storage.falha = false;
+  // A pendente gravada antes do pedido continua lá: as outras abas ainda a veem.
+  assert.equal(guardado(storage).tomador, 'Sintética');
+  storage.dados.delete(CHAVE_PENDENTE);
   p.eventos['storage']!({ key: null });
   assert.equal(p.travado(), true);
   await p.submeter();

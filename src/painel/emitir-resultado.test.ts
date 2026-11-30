@@ -205,6 +205,34 @@ test('cStat só é prova de recusa quando o valor inteiro é numérico', async (
   }
 });
 
+test('cStat ou A### escritos dentro de um texto não são prova de recusa', async () => {
+  for (const error of ['falha: {"cStat": 204}', 'falha: {"codigo":"A123"}', 'falha: "cStat":204,', '"codigo":"A123"']) {
+    const r = await emitir({ emitirNfse: async () => ({ error }) });
+    assert.deepEqual([r.corpo['resultado'], r.venda], ['incerta', 'a_verificar'], error);
+  }
+});
+
+test('só propriedade real, fora dos alertas, é prova; ciclo não trava a leitura', async () => {
+  const ciclo: Record<string, unknown> = { error: 'x' };
+  ciclo['eu'] = ciclo;
+  for (const [nome, resposta, resultado, venda] of [
+    ['número', { cStat: 204 }, 'rejeitada', 'erro'],
+    ['texto', { cStat: '204' }, 'rejeitada', 'erro'],
+    ['nome em maiúsculas', { error: 'x', CSTAT: ' 204 ' }, 'rejeitada', 'erro'],
+    ['A### em lista', { erros: [{ codigo: 'A123' }] }, 'rejeitada', 'erro'],
+    ['cStat com sufixo', { cStat: '204-incompleto' }, 'incerta', 'a_verificar'],
+    ['cStat fracionário', { cStat: 204.5 }, 'incerta', 'a_verificar'],
+    ['cStat só no alerta', { alertas: [{ cStat: 204 }] }, 'incerta', 'a_verificar'],
+    ['A### com sufixo', { error: 'x', codigo: 'A123-x' }, 'incerta', 'a_verificar'],
+    ['ciclo', ciclo, 'incerta', 'a_verificar'],
+    // Serializado, este nome termina em "cStat": só a leitura das propriedades o recusa.
+    ['aspas no nome do campo', { error: 'x', 'x"cStat': 204 }, 'incerta', 'a_verificar'],
+  ] as const) {
+    const r = await emitir({ emitirNfse: async () => resposta });
+    assert.deepEqual([r.corpo['resultado'], r.venda], [resultado, venda], nome);
+  }
+});
+
 test('chave sob response.data: autorizada', async () => {
   const r = await emitir({ emitirNfse: async () => ({ response: { data: { chNFSe: CHAVE } } }) });
   assert.deepEqual([r.corpo['resultado'], r.corpo['chaveAcesso'], r.venda], ['autorizada', CHAVE, 'emitida']);
