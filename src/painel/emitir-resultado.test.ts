@@ -224,12 +224,31 @@ test('só propriedade real, fora dos alertas, é prova; ciclo não trava a leitu
     ['cStat fracionário', { cStat: 204.5 }, 'incerta', 'a_verificar'],
     ['cStat só no alerta', { alertas: [{ cStat: 204 }] }, 'incerta', 'a_verificar'],
     ['A### com sufixo', { error: 'x', codigo: 'A123-x' }, 'incerta', 'a_verificar'],
+    ['E#### em texto de erro', { error: 'falha local; referência E0116' }, 'incerta', 'a_verificar'],
+    ['E#### em lista de textos', { erros: ['E0116 recusado'] }, 'incerta', 'a_verificar'],
+    ['E#### no campo Codigo', { erros: [{ Codigo: 'E0116' }] }, 'rejeitada', 'erro'],
     ['ciclo', ciclo, 'incerta', 'a_verificar'],
     // Serializado, este nome termina em "cStat": só a leitura das propriedades o recusa.
     ['aspas no nome do campo', { error: 'x', 'x"cStat': 204 }, 'incerta', 'a_verificar'],
   ] as const) {
     const r = await emitir({ emitirNfse: async () => resposta });
     assert.deepEqual([r.corpo['resultado'], r.venda], [resultado, venda], nome);
+  }
+});
+
+test('motivo gravado e códigos exibidos saem só da prova; sem prova, os citados seguem para a conciliação', async () => {
+  for (const [resposta, motivo, codigos] of [
+    [{ erros: [{ codigo: 'e0116', descricao: 'ver E0200' }] }, 'Resposta rejeitada pela SEFIN; códigos: E0116.', ['E0116']],
+    [{ error: 'falha; ref E0200', cStat: 204 }, 'Resposta rejeitada pela SEFIN; cStat de recusa.', undefined],
+    [{ error: 'x', codigo: 'A123' }, 'Resposta rejeitada pela SEFIN; códigos: A123.', ['A123']],
+    [{ error: 'falha local; referência E0116' }, undefined, ['E0116']],
+  ] as const) {
+    let gravado: string | undefined;
+    const r = await emitir({
+      emitirNfse: async () => resposta,
+      marcarTentativaRejeitada: (_id, m) => { gravado = m; },
+    });
+    assert.deepEqual([gravado, r.corpo['codigosSefin']], [motivo, codigos], JSON.stringify(resposta));
   }
 });
 

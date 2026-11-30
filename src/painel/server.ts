@@ -264,9 +264,9 @@ function extrairCodigosSefin(valor: unknown): string[] {
 }
 
 // Prova de recusa só em propriedade real, fora dos ramos de alerta: o que está escrito num texto não conta.
-// A### só vale no campo codigo; cStat, inteiro diferente de 100 e de 0.
-function provaDeRecusa(resposta: unknown): { codigosA: string[]; cStat: boolean } {
-  const codigosA = new Set<string>();
+// E#### e A### só valem no campo codigo; cStat, inteiro diferente de 100 e de 0.
+function provaDeRecusa(resposta: unknown): { codigos: string[]; cStat: boolean } {
+  const codigos = new Set<string>();
   let cStat = false;
   const visitados = new WeakSet<object>();
   const visitar = (valor: unknown): void => {
@@ -275,7 +275,7 @@ function provaDeRecusa(resposta: unknown): { codigosA: string[]; cStat: boolean 
     for (const [nome, item] of Object.entries(valor)) {
       if (ehRamoDeAviso(nome)) continue;
       const texto = typeof item === 'string' ? item.trim() : '';
-      if (/^codigo$/i.test(nome) && /^A\d{3}$/.test(texto)) codigosA.add(texto);
+      if (/^codigo$/i.test(nome) && /^(?:E\d{4}|A\d{3})$/i.test(texto)) codigos.add(texto.toUpperCase());
       if (/^cstat$/i.test(nome) && (Number.isInteger(item) || /^\d+$/.test(texto))) {
         cStat ||= Number(item) > 0 && Number(item) !== 100;
       }
@@ -283,7 +283,7 @@ function provaDeRecusa(resposta: unknown): { codigosA: string[]; cStat: boolean 
     }
   };
   visitar(resposta);
-  return { codigosA: [...codigosA], cStat };
+  return { codigos: [...codigos], cStat };
 }
 
 // --- Mascara CPF/CNPJ: 3 primeiros + 2 ultimos digitos — ver mascara.ts ---
@@ -805,15 +805,16 @@ app.post('/api/emitir', async (req, res) => {
       }
     }
     // A classificação da resposta também chama { error } solto de rejeição. Só código ou cStat
-    // provam que a SEFIN recusou.
+    // provam que a SEFIN recusou. Código citado num texto de erro não prova: só o campo codigo.
     const prova = provaDeRecusa(resultado);
-    const codigosDaRejeicao = decisao.estado === 'rejeitada'
-      ? [...new Set([...decisao.codigos, ...prova.codigosA])]
-      : [];
-    const recusaProvada = decisao.estado === 'rejeitada' && (codigosDaRejeicao.length > 0 || prova.cStat);
-    const codigosSefin = decisao.estado === 'rejeitada'
-      ? codigosDaRejeicao
-      : extrairCodigosSefin(resultado);
+    const recusaProvada = decisao.estado === 'rejeitada' && (prova.codigos.length > 0 || prova.cStat);
+    // Sem prova, os códigos citados seguem para a tela e o log: ajudam a conciliar, não liberam Retry.
+    const codigosSefin = recusaProvada
+      ? prova.codigos
+      : decisao.estado === 'rejeitada' ? decisao.codigos : extrairCodigosSefin(resultado);
+    const motivoDaRecusa = prova.codigos.length > 0
+      ? `Resposta rejeitada pela SEFIN; códigos: ${prova.codigos.join(', ')}.`
+      : 'Resposta rejeitada pela SEFIN; cStat de recusa.';
     if (decisao.estado === 'autorizada' && decisao.codigos.length > 0) {
       console.warn('[server] Avisos SEFIN (nota autorizada): ' + decisao.codigos.join(', '));
     }
@@ -823,7 +824,7 @@ app.post('/api/emitir', async (req, res) => {
     if (!chave) {
       // Sem prova de recusa a Venda vai para a_verificar: rejeitada liberaria Retry e outra Nota.
       if (recusaProvada && decisao.estado === 'rejeitada') {
-        try { marcarRejeitada(venda.id_venda, decisao.mensagem); } catch (secundario: unknown) {
+        try { marcarRejeitada(venda.id_venda, motivoDaRecusa); } catch (secundario: unknown) {
           console.error(`[server] Falha ao marcar rejeição: ${textoErroSefin(secundario) || 'erro não detalhado'}`);
           falhaAoGravarTransicao = true;
         }
