@@ -100,7 +100,7 @@ function documentosMascarados(fontes: readonly Record<string, unknown>[]): strin
   return [...documentos];
 }
 
-function extrairItensRaw(raw: unknown): ItemDiagnosticoSefin[] {
+export function extrairItensRaw(raw: unknown): ItemDiagnosticoSefin[] {
   const registro = comoRegistro(raw);
   if (!registro) return [];
   const itens: ItemDiagnosticoSefin[] = [];

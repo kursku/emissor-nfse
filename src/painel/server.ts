@@ -36,6 +36,7 @@ import type { GerarPdf } from '../notas-locais.js';
 import { gerarDanfsePdf } from '../danfse.js';
 import {
   extrairDiagnosticoSefin,
+  extrairItensRaw,
   textoDiagnosticoSefin,
   textoErroSefin,
 } from '../diagnostico-sefin.js';
@@ -44,6 +45,7 @@ import {
   buscarChaveNoXmlPorNdps,
   chaveAcessoValida,
   classificarRespostaEmissao,
+  ehRamoDeAviso,
   MENSAGEM_CHAVE_A_VERIFICAR,
 } from '../chave-acesso.js';
 import { ErroAntesDoEnvio, ehErroAntesDoEnvio } from '../emissao-erros.js';
@@ -259,6 +261,29 @@ function logSpawnDiagnostico(tipo: string, result: SpawnResult): void {
 
 function extrairCodigosSefin(valor: unknown): string[] {
   return [...new Set(textoDiagnostico(valor).match(/\b[EA]\d{3,4}\b/gi) ?? [])];
+}
+
+// Prova de recusa só em propriedade real, fora dos ramos de alerta: o que está escrito num texto não conta.
+// E#### e A### só valem no campo codigo; cStat, inteiro diferente de 100 e de 0.
+function provaDeRecusa(resposta: unknown): { codigos: string[]; cStat: boolean } {
+  const codigos = new Set<string>();
+  let cStat = false;
+  const visitados = new WeakSet<object>();
+  const visitar = (valor: unknown): void => {
+    if (typeof valor !== 'object' || valor === null || visitados.has(valor)) return;
+    visitados.add(valor);
+    for (const [nome, item] of Object.entries(valor)) {
+      if (ehRamoDeAviso(nome)) continue;
+      const texto = typeof item === 'string' ? item.trim() : '';
+      if (/^codigo$/i.test(nome) && /^(?:E\d{4}|A\d{3})$/i.test(texto)) codigos.add(texto.toUpperCase());
+      if (/^cstat$/i.test(nome) && (Number.isInteger(item) || /^\d+$/.test(texto))) {
+        cStat ||= Number(item) > 0 && Number(item) !== 100;
+      }
+      visitar(item);
+    }
+  };
+  visitar(resposta);
+  return { codigos: [...codigos], cStat };
 }
 
 // --- Mascara CPF/CNPJ: 3 primeiros + 2 ultimos digitos — ver mascara.ts ---
@@ -779,20 +804,35 @@ app.post('/api/emitir', async (req, res) => {
         chave = null;
       }
     }
-    const codigosSefin = decisao.estado === 'rejeitada'
-      ? decisao.codigos
-      : extrairCodigosSefin(resultado);
+    // A classificação da resposta também chama { error } solto de rejeição. Só código ou cStat
+    // provam que a SEFIN recusou. Código citado num texto de erro não prova: só o campo codigo.
+    const prova = provaDeRecusa(resultado);
+    const recusaProvada = decisao.estado === 'rejeitada' && (prova.codigos.length > 0 || prova.cStat);
+    // Sem prova, os códigos citados seguem para a tela e o log: ajudam a conciliar, não liberam Retry.
+    const codigosSefin = recusaProvada
+      ? prova.codigos
+      : decisao.estado === 'rejeitada' ? decisao.codigos : extrairCodigosSefin(resultado);
+    const motivoDaRecusa = prova.codigos.length > 0
+      ? `Resposta rejeitada pela SEFIN; códigos: ${prova.codigos.join(', ')}.`
+      : 'Resposta rejeitada pela SEFIN; cStat de recusa.';
     if (decisao.estado === 'autorizada' && decisao.codigos.length > 0) {
       console.warn('[server] Avisos SEFIN (nota autorizada): ' + decisao.codigos.join(', '));
     }
+    // A página decide pela classe: autorizada === false não diz se uma Nota pode existir.
+    const classe = chave ? 'autorizada' : recusaProvada ? 'rejeitada' : 'incerta';
+    let mensagensSefin: string[] = [];
     if (!chave) {
-      if (decisao.estado === 'rejeitada') {
-        try { marcarRejeitada(venda.id_venda, decisao.mensagem); } catch (secundario: unknown) {
+      // Sem prova de recusa a Venda vai para a_verificar: rejeitada liberaria Retry e outra Nota.
+      if (recusaProvada && decisao.estado === 'rejeitada') {
+        try { marcarRejeitada(venda.id_venda, motivoDaRecusa); } catch (secundario: unknown) {
           console.error(`[server] Falha ao marcar rejeição: ${textoErroSefin(secundario) || 'erro não detalhado'}`);
           falhaAoGravarTransicao = true;
         }
       } else {
-        try { marcarAveriguar(venda.id_venda, erroChave ?? MENSAGEM_CHAVE_A_VERIFICAR); } catch (secundario: unknown) {
+        const motivo = erroChave ?? (decisao.estado === 'rejeitada'
+          ? 'Resposta com erro sem código SEFIN; conciliação manual necessária.'
+          : MENSAGEM_CHAVE_A_VERIFICAR);
+        try { marcarAveriguar(venda.id_venda, motivo); } catch (secundario: unknown) {
           console.error(`[server] Falha ao marcar conciliação: ${textoErroSefin(secundario) || 'erro não detalhado'}`);
           falhaAoGravarTransicao = true;
         }
@@ -801,6 +841,14 @@ app.post('/api/emitir', async (req, res) => {
         codigos: codigosSefin,
         nDPS: input.nDPS,
       });
+      if (classe === 'rejeitada') {
+        mensagensSefin = [...new Set([
+          diagnostico?.descricao,
+          ...extrairItensRaw(resultado).filter((item) => item.tipo === 'erro').map((item) => item.descricao),
+        ].filter((texto) => texto !== undefined))]
+          // Id da DPS e Chave citados no texto: mesmo corte dos documentos.
+          .map((texto) => texto.replace(/\d{15,}/g, (numero) => mascaraDoc(numero)));
+      }
       console.error('[server] Resposta SEFIN:\n' + textoDiagnosticoSefin(
         diagnostico ?? { nDPS: input.nDPS },
       ));
@@ -816,9 +864,11 @@ app.post('/api/emitir', async (req, res) => {
       throw new Error(`Venda ${venda.id_venda} ficou para conferência; conciliação manual necessária.`);
     }
     res.json({
+      resultado: classe,
       autorizada: chave !== null,
       chaveAcesso: chave,
       ...(codigosSefin.length > 0 ? { codigosSefin } : {}),
+      ...(mensagensSefin.length > 0 ? { mensagensSefin } : {}),
     });
   } catch (err: unknown) {
     const diagnosticoSefin = extrairDiagnosticoSefin(err, {
@@ -840,20 +890,28 @@ app.post('/api/emitir', async (req, res) => {
     }
     if (falhaAoGravarTransicao) {
       res.status(500).json({
+        resultado: 'incerta',
         erro: `Venda ${idVendaEmissao ?? '(desconhecida)'} ficou para conferência; conciliação manual necessária.`,
       });
       return;
     }
     if (err instanceof ConflitoEmissaoError) {
-      res.status(409).json({ erro: err.message });
+      // Com a Venda já reservada, o conflito vem de gravar a Nota: a SEFIN já respondeu.
+      res.status(409).json({ ...(idVendaEmissao ? { resultado: 'incerta' } : {}), erro: err.message });
       return;
     }
     console.error('[server] Erro na emissao:\n' + mascararDocumentos(textoErro));
+    // Sem Venda reservada, ou com erro marcado como anterior ao envio, nada chegou à SEFIN.
+    if (!idVendaEmissao || ehErroAntesDoEnvio(err)) {
+      res.status(422).json({ erro: textoErroSefin(err) || 'Falha antes do envio' });
+      return;
+    }
     const codigosSefin = [...new Set([
       ...(diagnosticoSefin?.codigo?.match(/\b[EA]\d{3,4}\b/gi) ?? []),
       ...extrairCodigosSefin(textoErro),
     ])];
     res.status(502).json({
+      resultado: 'incerta',
       erro: 'Falha na emissao',
       ...(codigosSefin.length > 0 ? { codigosSefin } : {}),
     });

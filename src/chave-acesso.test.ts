@@ -202,3 +202,42 @@ test("buscarChaveNoXmlPorNdps propaga erro de filesystem que não seja ENOENT", 
     await rm(outputDir, { recursive: true, force: true });
   }
 });
+
+test("alerta com código E#### não é rejeição, em qualquer profundidade", () => {
+  for (const resposta of [
+    { alertas: [{ codigo: "E0001", descricao: "aviso" }] },
+    { Alertas: [{ Codigo: "E0001", codigo: "E0001" }] },
+    { response: { data: { avisos: [{ codigo: "E0001" }] } } },
+    { alertas: { erros: [{ codigo: "E0001" }], cStat: "204" } },
+    { aviso: { codigo: "E0001" } },
+  ]) {
+    assert.deepEqual(classificarRespostaEmissao(resposta), { estado: "sucesso_sem_chave" }, JSON.stringify(resposta));
+  }
+});
+
+test("rejeição real não leva o código do alerta junto", () => {
+  assert.deepEqual(
+    classificarRespostaEmissao({ erros: [{ codigo: "E0116" }], alertas: [{ codigo: "E0001" }] }),
+    { estado: "rejeitada", mensagem: "Resposta rejeitada pela SEFIN; códigos: E0116.", codigos: ["E0116"] },
+  );
+  assert.deepEqual(classificarRespostaEmissao({ error: "x", alertas: [{ codigo: "E0001" }] }), {
+    estado: "rejeitada",
+    mensagem: "Resposta rejeitada pela SEFIN; conciliação manual necessária.",
+    codigos: [],
+  });
+});
+
+test("zero em campo de erro ou em cStat não é rejeição", () => {
+  for (const resposta of [{ error: 0 }, { erro: 0 }, { falha: 0 }, { cStat: 0 }, { cStat: "0" }]) {
+    assert.deepEqual(classificarRespostaEmissao(resposta), { estado: "sucesso_sem_chave" }, JSON.stringify(resposta));
+  }
+  assert.equal(classificarRespostaEmissao({ error: 1 }).estado, "rejeitada");
+});
+
+test("chave sob response.data, no formato do Axios, é autorização", () => {
+  for (const nome of ["chNFSe", "chaveAcesso"]) {
+    const resposta = { response: { data: { [nome]: CHAVE } } };
+    assert.equal(extrairChaveAcesso(resposta), CHAVE);
+    assert.deepEqual(classificarRespostaEmissao(resposta), { estado: "autorizada", chave: CHAVE, codigos: [] });
+  }
+});
