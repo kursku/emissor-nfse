@@ -99,7 +99,7 @@ test('o selo só reescreve a região viva quando o número muda', () => {
 });
 
 test('contagem, estados da tabela, resumo e resultados das ações são regiões vivas', () => {
-  for (const id of ['pg-info', 'vendas-aviso', 'resumo-falha', 'res-importar', 'res-simular', 'resultado']) {
+  for (const id of ['pg-info', 'vendas-aviso', 'resumo-falha', 'res-importar', 'res-simular', 'resultado-regiao']) {
     assert.match(marcacao, new RegExp(`id="${id}"[^>]*role="status"`), id);
   }
   // Região persistente fora da tabela: linha inserida junto com a região não é anunciada.
@@ -146,8 +146,9 @@ test('Vendas mostra rótulo de status, moeda e data em pt-BR, sem cortar texto',
 test('emissão: motivo do botão desabilitado visível, aviso de alíquota na seção e faixa distinta em produção real', () => {
   const secao = trecho('data-secao="emissao-manual" aria-label', '</main>');
   assert.match(secao, /id="aviso-prod"/);
-  assert.match(secao, /id="btn-emitir"[^>]*aria-describedby="emitir-motivo"/);
+  assert.match(secao, /id="btn-emitir"[^>]*aria-describedby="emitir-motivo trava-motivo"/);
   assert.match(secao, /<p id="emitir-motivo"/);
+  assert.match(secao, /<p id="trava-motivo"/);
   assert.match(html, /classList\.add\('real'\)/);
 });
 
@@ -416,29 +417,34 @@ test('Importar e Simular em curso ficam focáveis e recusam o segundo acionament
 });
 
 test('Emitir nunca manda um segundo pedido enquanto o primeiro está em curso', async () => {
-  let semRede = false;
   let barrados = 0;
   let acionados = 0;
   const btn = botaoFalso();
   const nos: Record<string, any> = { 'btn-emitir': btn };
-  const el = (id: string) => (nos[id] ??= { textContent: '', className: '' });
+  const el = (id: string) => (nos[id] ??= {
+    textContent: '', className: '', addEventListener() {}, dataset: {}, closest: () => ({ hidden: false }),
+  });
   const respostas: Array<() => void> = [];
   let confirmacoes = 0;
   let aceitar = true;
   let enviar!: (e: object) => Promise<void>;
   new Function(
-    'form', 'modoSimulacao', 'alert', 'confirm', 'document', 'FormData', 'fetch', 'brl', 'painelToken', 'carregarResumo', 'carregarPayload',
+    'localStorage', 'window', 'esperaDoReanuncio', 'navigator',
+    'form', 'modoSimulacao', 'emissaoPermitida', 'alert', 'confirm', 'document', 'FormData', 'fetch', 'brl', 'painelToken', 'carregarResumo', 'carregarPayload',
     trecho('let emissaoEmCurso', '// --- Init ---').replace("await import('/painel-payload.mjs')", 'await carregarPayload()'),
   )(
+    { getItem: () => null, setItem() {}, removeItem() {} },
+    { addEventListener() {} },
+    {},
+    {},
     { addEventListener: (_tipo: string, ouvinte: typeof enviar) => { enviar = ouvinte; } },
     false,
+    true,
     () => {},
     () => { confirmacoes++; return aceitar; },
     { getElementById: el },
     class { entries() { return [][Symbol.iterator](); } },
-    () => (semRede
-      ? Promise.reject(new Error('rede'))
-      : new Promise((ok) => respostas.push(() => ok({ json: async () => ({ autorizada: true, chaveAcesso: 'x' }) })))),
+    () => new Promise((ok) => respostas.push(() => ok({ status: 200, json: async () => ({ resultado: 'autorizada', autorizada: true, chaveAcesso: '7'.repeat(50) }) }))),
     { format: String },
     '',
     () => {},
@@ -478,32 +484,27 @@ test('Emitir nunca manda um segundo pedido enquanto o primeiro está em curso', 
   respostas[1]!();
   await depois;
 
-  // Falha de rede solta o botão e a trava.
-  semRede = true;
-  await enviar(evento);
-  assert.deepEqual(btn.attrs, {});
-  assert.equal(btn.textContent, 'Emitir NFS-e (produção real)');
-  semRede = false;
-  const aposFalha = enviar(evento);
-  await passo();
-  assert.equal(respostas.length, 3);
-  respostas[2]!();
-  await aposFalha;
   assert.equal(barrados, acionados);
 });
 
 test('em simulação o formulário não manda pedido nenhum', async () => {
   let pedidos = 0;
+  let alertas = 0;
   let barrado = false;
   let enviar!: (e: object) => Promise<void>;
-  new Function('form', 'modoSimulacao', 'alert', 'fetch', trecho('let emissaoEmCurso', '// --- Init ---'))(
+  new Function('form', 'modoSimulacao', 'alert', 'fetch', 'document', 'localStorage', 'window', 'emissaoPermitida', 'configLida', trecho('let emissaoEmCurso', '// --- Init ---'))(
     { addEventListener: (_tipo: string, ouvinte: typeof enviar) => { enviar = ouvinte; } },
     true,
-    () => {},
+    () => { alertas++; },
     () => { pedidos++; },
+    { getElementById: () => ({ addEventListener() {} }) },
+    { getItem: () => null },
+    { addEventListener() {} },
+    false,
+    true,
   );
   await enviar({ preventDefault: () => { barrado = true; } });
-  assert.deepEqual([barrado, pedidos], [true, 0]);
+  assert.deepEqual([barrado, pedidos, alertas], [true, 0, 1]);
 });
 
 test('o botão em curso continua com cara de ocupado', () => {

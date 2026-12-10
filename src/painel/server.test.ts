@@ -315,7 +315,7 @@ test("painel com emissor injetado recusa ambiente 1 antes da implantação", asy
       token: await tokenDaPagina(port),
       body: pedidoValido,
     });
-    assert.equal(response.status, 502);
+    assert.equal(response.status, 422);
     assert.equal(chamadas, 0);
     assert.match(logs.join("\n"), /NFSE_AMBIENTE=1 recusado até 2026-12-01/);
   } finally {
@@ -481,7 +481,7 @@ test("falha antes da reserva não marca tentativa nem Venda", async () => {
       token: await tokenDaPagina(port),
       body: pedidoValido,
     });
-    assert.equal(response.status, 502);
+    assert.equal(response.status, 422);
     assert.equal(marcas, 0);
     const database = initDb(dbPath);
     assert.equal((database.prepare("SELECT COUNT(*) AS n FROM tentativas_emissao").get() as { n: number }).n, 0);

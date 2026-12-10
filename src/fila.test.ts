@@ -421,3 +421,29 @@ test("Vendas de Contrato com mesma descrição usam o mapa fiscal do próprio Co
     assert.equal(dps.infDps.toma.end?.xCpl, "Sala 2");
   }
 });
+
+test("fila: resposta só com alerta não rejeita a Venda; sem XML vai para a_verificar", () => {
+  const outputDir = mkdtempSync(join(tmpdir(), "nfse-fila-alerta-"));
+  const result = executarFila(`
+    const { initDb, listVendas, upsertVenda } = await import('./src/store.ts');
+    const { processarVenda } = await import('./src/fila.ts');
+    const db = initDb(':memory:');
+    db.prepare('INSERT INTO mapa_produtos (produto, ctrib_nac, cnbs, xdesc_serv) VALUES (?, ?, ?, ?)')
+      .run('produto-teste', '080201', '122051900', 'Servico');
+    upsertVenda({ id_venda: 'venda-alerta', produto: 'produto-teste', valor: 100,
+      cpf_cnpj: '11444777000161', nome: 'Tomador', cep: '13000000', cidade: 'Campinas', uf: 'SP',
+      cmun: '3509502', rua: 'Rua', numero: '1', bairro: 'Centro', fila: 'pronta', status: 'pronta' });
+    const venda = listVendas({ id_venda: 'venda-alerta' })[0];
+    const resultado = await processarVenda(venda, db, 1, () => true,
+      async () => ({ success: true, status: 200, response: { alertas: [{ Codigo: 'E0001', codigo: 'E0001' }] } }));
+    const tentativa = db.prepare('SELECT estado FROM tentativas_emissao').get();
+    console.log(JSON.stringify({ resultado: resultado.resultado, tentativa: tentativa.estado }));
+  `, outputDir);
+  rmSync(outputDir, { recursive: true, force: true });
+
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1) ?? "{}"), {
+    resultado: "a_verificar",
+    tentativa: "a_verificar",
+  });
+});
