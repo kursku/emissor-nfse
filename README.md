@@ -33,13 +33,20 @@ de notas e envio por e-mail.
   E0234). Se a sua origem de vendas não coleta endereço, parte das notas não
   será emitível. A importação separa esses casos numa fila própria
   (`pronta_sem_endereco`) em vez de deixá-los falhar no envio.
-- A DPS já segue o leiaute da **NT 009** (`finNFSe` direto em `infDPS`, CST
-  derivado de `cClassTrib`), obrigatório na SEFIN Nacional a partir de
-  **01/12/2026**. Até essa data o sistema **recusa emitir com
-  `NFSE_AMBIENTE=1`** (produção real), para não enviar o leiaute novo antes
-  da hora; a simulação continua funcionando. A produção restrita
-  (`NFSE_AMBIENTE=2`) aceita o leiaute novo desde 20/10/2026 (comunicado
-  CGNFS-e), mas nem todo município tem cadastro nela (seção 4, item 4).
+- O emissor gera DPS com `versao="1.01"` e usa ajustes do pacote de
+  homologação de 20/10/2026. Ele ainda não gera a DPS 1.02 exigida pelos
+  novos endpoints v2.
+- Os endpoints v2 da SEFIN Nacional e do ADN entraram em produção em
+  **08/12/2026** e aceitam exclusivamente o leiaute **1.02 (NT 009)**.
+  Durante a transição, os endpoints anteriores seguem aceitando o leiaute
+  **1.01 (NT 004 + NT 007)**, sem data de desligamento anunciada no
+  [comunicado do Portal Nacional da NFS-e](https://www.gov.br/nfse/pt-br/noticias/releases-1-2-e-3-em-producao/).
+  O número de versão da DPS, por si só, não garante que ela valide no XSD
+  de produção.
+- Neste emissor, `NFSE_AMBIENTE=1` seleciona a produção real e
+  `NFSE_AMBIENTE=2` seleciona a produção restrita. Essas opções não
+  selecionam o leiaute 1.01 ou 1.02. A produção restrita tem cadastro
+  separado de municípios (seção 4, item 4).
 
 ## O que faz / o que não faz
 
@@ -74,7 +81,6 @@ nfse fila --limite 5
 Nenhum dos quatro comandos acima emite nota real: `nfse fila` roda em modo
 simulação por padrão. Emitir de verdade exige definir `NFSE_AMBIENTE=1` no
 `.env` **e** passar a flag `--real` — veja a seção 4 antes de fazer isso.
-Antes de 01/12/2026 a emissão real em produção fica bloqueada (veja Status).
 
 ## Comandos
 
@@ -250,8 +256,8 @@ errado pode gerar problema com a prefeitura ou com a Receita.
    npm run patch:apply
    ```
 
-   O segundo comando aplica os patches locais do leiaute NT 009; a instalação
-   não depende de `postinstall`.
+   O comando `npm run patch:apply` aplica os patches locais do leiaute 1.01
+   usado pelo emissor; a instalação não depende de `postinstall`.
 
 3. Rode o assistente de configuração. Ele pergunta um item por vez, confere o
    CNPJ, encontra o código IBGE da sua cidade pelo nome e escreve o `.env`
@@ -322,16 +328,15 @@ Por isso, antes de emitir a primeira nota real:
 
 3. Só depois de validar em simulação e, se necessário, no ensaio da produção
    restrita, emita uma nota real com a flag `--real` e
-   `NFSE_AMBIENTE=1` (a partir de 01/12/2026; antes disso a produção real é
-   recusada, veja Status).
+   `NFSE_AMBIENTE=1` (veja [Status](#status) para as versões de leiaute).
 
 4. **A produção restrita pode recusar o seu município mesmo com convênio.**
    O cadastro de convênio da produção restrita é separado do de produção.
    Se a restrita responder `E0037` ("código do município emissor ...
    inexistente no cadastro de convênio municipal") mas `nfse check` mostrar
    o município conveniado, não há como ensaiar na restrita: valide em
-   simulação e, a partir de 01/12/2026, emita a primeira nota real **sozinha**, conferindo a
-   autorização antes de seguir com as demais.
+   simulação. Se decidir emitir em produção, emita primeiro uma única nota
+   e confira a autorização antes de seguir com as demais.
 
 ## 5. Uso no dia a dia
 
@@ -562,10 +567,9 @@ Para essas notas, use `nfse reenviar <id_venda>` e confirme o envio com
   passo seguinte). Rode `npm run patch:apply` e tente de novo. O sistema
   confere isso antes de qualquer envio.
 
-- **`NFSE_AMBIENTE=1 recusado até 2026-12-01`:** o leiaute NT 009 só vale na
-  produção real a partir de 01/12/2026 (horário de Brasília). Antes disso,
-  use a simulação ou `NFSE_AMBIENTE=2` para testar e aguarde a data para
-  emitir de verdade.
+- **`NFSE_AMBIENTE=1 recusado até 2026-12-01`:** mensagem de uma trava
+  interna baseada no cronograma original. A data na mensagem não é a
+  data em que os endpoints v2 entraram em produção; veja [Status](#status).
 
 - **`MODO REAL recusado: NFSE_AMBIENTE=2 ...`:** você rodou `nfse fila --real`
   ou tentou emitir pelo painel com o ambiente de produção restrita. A fila e
