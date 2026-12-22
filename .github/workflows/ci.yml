@@ -8,8 +8,15 @@ on:
 permissions:
   contents: read
 
+# Um run por PR: push novo cancela o run do head antigo. Push na main cai no
+# run_id, entao todo merge mantem o seu run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   check:
+    timeout-minutes: 15
     # Ubuntu esta na matriz de proposito: o projeto so foi exercitado no
     # Windows, e o contorno de OpenSSL legacy e especifico de la. O CI e o
     # primeiro sinal honesto de que o resto do codigo roda fora do Windows.
